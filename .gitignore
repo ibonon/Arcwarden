@@ -11,6 +11,8 @@ __pycache__/
 
 db/*.db
 db/*.sqlite
+ecosystem/demo_report.json
+ecosystem/metrics.json
 
 demo-ui/node_modules/
 demo-ui/.next/
