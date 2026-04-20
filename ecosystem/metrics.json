@@ -1,0 +1,69 @@
+{
+  "timestamp": "2026-04-20T14:32:22.399903+00:00",
+  "stats": {
+    "decisions": {
+      "allow": 925,
+      "block": 0,
+      "escalate": 0,
+      "total": 925,
+      "usdc_saved": 0,
+      "patterns_learned": 0
+    },
+    "top_patterns": [],
+    "agents_tracked": 5,
+    "treasury": {
+      "balance": 0.089738,
+      "total_earned": 0.754,
+      "total_spent": 0.002262,
+      "net_profit": 0.751738,
+      "mode": "EMERGENCY",
+      "last_updated": "2026-04-20T14:32:22.394160"
+    },
+    "policy": {
+      "allow_threshold": 0.35,
+      "block_threshold": 0.65,
+      "latest_update": null
+    }
+  },
+  "treasury": {
+    "balance": 0.089738,
+    "total_earned": 0.754,
+    "total_spent": 0.002262,
+    "net_profit": 0.751738,
+    "mode": "EMERGENCY",
+    "last_updated": "2026-04-20T14:32:22.396517"
+  },
+  "agent_card": {
+    "name": "ArcWarden Security Oracle",
+    "version": "3.0",
+    "type": "security_agent",
+    "description": "ArcWarden is not a firewall. It's an agent that gets paid to protect other agents.",
+    "capabilities": [
+      "risk_assessment",
+      "fraud_detection",
+      "escalation",
+      "pattern_learning"
+    ],
+    "pricing": {
+      "evaluate": {
+        "amount": "0.001",
+        "currency": "USDC"
+      },
+      "escalate": {
+        "amount": "0.003",
+        "currency": "USDC",
+        "additional": true
+      }
+    },
+    "wallet": "0xArcWarden000000000000000000000000000000",
+    "network": "arc-testnet",
+    "payment_protocol": "x402",
+    "operating_mode": "EMERGENCY",
+    "sla": {
+      "latency_p99_ms": 100,
+      "finality_seconds": 1,
+      "uptime_percent": 99.9
+    }
+  },
+  "roi": 0.0
+}

@@ -1,0 +1,142 @@
+{
+  "generated_at": "2026-04-20T14:29:28.952328+00:00",
+  "demo_mode": true,
+  "track_alignment": [
+    "agent-to-agent-payment-loop",
+    "per-api-monetization-engine"
+  ],
+  "pricing": {
+    "evaluate_usdc": 0.001,
+    "escalate_usdc": 0.003,
+    "price_constraint_ok": true
+  },
+  "onchain_proof": {
+    "decision_total": 839,
+    "valid_tx_count": 839,
+    "target_50_met": true,
+    "recent_tx_hashes": [
+      "0x2ec3eed3de5d3d931d42496596e460ab7491157f71dce5c8341f77c74b31feb0",
+      "0x2f83a0776ec62dbfdfeb97138fc336b1db42537eb72eeff19270969cf60fae9e",
+      "0x8a1e68133f2cdd61f9849beea94d8d6159dcb4338e499c8a70e502886dfc8765",
+      "0xdec7a928621a42523c9a1e15d218571cdea60b80080ca76708566157ffe74b1d",
+      "0x2344fc169a3a71a19411c6b1e103fb73a1bbe2606a9c57c73c32afe0d5a35486",
+      "0x7103092d550335b5505147062b485b6f70a110f64968c71e78976d68490f2191",
+      "0x514d8e78a4b28d69e75ec42b79442cc43f65e9bd6b5162100a90779e785edfe4",
+      "0x0c612b5f6043a76ea7c057222544178e575e74cba3e275d0ebf662d44186b3ce",
+      "0x065e3602ba897d9bf1c878f3bd1e6bf2f5358453a0ad1298c426272bdd1dab09",
+      "0xf5ea5b3a1756d50702a724cf7459bb11208f47314e533402d54b0454828aeb22",
+      "0x73df23cf14118a5a5c8ea2677fe755387b6460a423328e177cfb385648e5a0a1",
+      "0x64f6c2b5b0f228a980156c7c6223e08ea9215588933c3f505bd8a4319b02b78e",
+      "0x8f1d036faff71e20b890848815a7fccf6836cc6fb004f7897de56959af4e9bc3",
+      "0x4a802c803f282c3ac78355c3f2ff8cbd27d5c03eebf1a95b4bddeaf6051a277d",
+      "0xa2fc70bebab45734efcaaaa0eadf799534ee7283447d84a0c9c2170487ca11ca",
+      "0x105806f8d0861c5ed7578fca89bb633eeb77bf1ed6a92db2cc83c028462babfe",
+      "0xe15ed71b96d457aa7d42f37c5567ea1a2cb7a3264b04972cea4c8e682c4c92c8",
+      "0xe11339d115e75356ebe90eceb0618fddf1ff0bd15f5ed336d1079977125e0e86",
+      "0x0806961e4fd6190c6d08fa5ce016b2fff0295aeb18015db5180d94baf930be49",
+      "0x49a093ac076918c0f99ff2e785334fbc4c149bb5a599c08e0f9c0f788720b9b8",
+      "0x07c8050850f1091297237e7fa0cf44231e9b1cc91c16845dafbac66cff83b479",
+      "0x40845b488233f849715fc062fd73dabbdb4a94dbec6fd58c8d0cbeabf2ca12e2",
+      "0xe6586106f9b613d755d15f367fe928e2731052d0a7c09d1dd28c730f2a4f97ae",
+      "0x0d4adebf400e4beec2fc01bf132f100068192723765cb93d5c28523e34e788d0",
+      "0x14b33b2b9e1f9794b6452c6b47492be64ecf847a3b1084a3c28a458e48307a39",
+      "0x0e1ee5c620c75dfaf22d3863623ae2f63c0aa3d203e91d533cad3de451ecef5e",
+      "0x661cac4fe0e192df7f891bc328fcfa6d622f247b05e47f3065a47b6a5a182528",
+      "0x2f9eb7d282c11f7f29b185d7185c8bc7dcaf64169b0977204178048455123309",
+      "0xe70398eeefd8db286f7abd194a3e3e731b8f4f47adcf6e56ff9be60e6c81b856",
+      "0x40e138964bf24344bbe8a07b4e134aad60f5650e483b33b819e35c4311457850",
+      "0x0169ed5d783c530121670b061b645500ac81e826581f16bf731c47f293d2fe56",
+      "0xbd4e3fd521308257c3c40fdb9122d355602ef6d5bc2802d62666ad0610fc7893",
+      "0x54c776541bd08f40ceec19f3f73b7f423825b483a3513e8d81f33b67d261d9e3",
+      "0x87ba465b61d2f89209842ddd5df9d6ebdd68ceafd26dedfbb0eacd01a3bf90ab",
+      "0xe1dd161240218c12b8034f94932700526ceffccb8c7f522b6a4e0a96681f3eb8",
+      "0xad1b530c5d89d53c73b51fe9bb88b7b1cd9b07997d60bb6b59b618dd4eaf8a73",
+      "0x0ac6b14defe34f7208b954ef41e007659fb93a474315c3194022aace84543f79",
+      "0x61f90026949c92e0c591e2380e2f648e79928b27923733521525e93e74395a15",
+      "0x94bafd3d8043db3e499383e1906ccb9d31f71c995f6722b564096a5c99e9d393",
+      "0xeed3648ab48906ba38aba004674d27e6df21d145b14984a9d8417fffb6f5e195",
+      "0x9c18d5e737f4d753c50955b0ffc19eb017a73c0f0e9d87f49155c945e1e658ba",
+      "0x47af2a52eadd1c1548307442a02b42e437f7873e9ada6e7f0dfc9811177ed039",
+      "0x665852e944ec60bb33691c1ebe20678d2f73404e8896ef3e640f067a2c24cab1",
+      "0x7287162003a07f51018f102266baece04069f984329b444fe35e73f5975acc94",
+      "0x5e8d1dcc885b99ccc042902a856eaee0b6addec121be53b6e7a5f7df0774ecc1",
+      "0x6642ec1c6c2c3cc032c657cdc00c84a5d7ce1fc46b128be62c30acdbf578cdc3",
+      "0x6d6d844c7e8eca21a549782dfdd5d6c0747c0e5ce5830390743b5029dcfe5bba",
+      "0x04f49e264c98e0071e332279710bc5a1f1af6c377e2dfbf8e6bac1b7bc20637d",
+      "0xe40afa5a4edda8872d7aabdf7f515fba1f867daeb9fc4efbfeee667b4cd23abe",
+      "0xcfc6aa894ad9e9c2b7cc682db3e9e9ae3036cc146ca069f1cc267a30e8bf0301"
+    ]
+  },
+  "economics": {
+    "treasury": {
+      "balance": 0.089996,
+      "total_earned": 0.668,
+      "total_spent": 0.002004,
+      "net_profit": 0.665996,
+      "mode": "EMERGENCY",
+      "last_updated": "2026-04-20T14:29:28.945151"
+    },
+    "protected_usdc": 0.0,
+    "security_cost_usdc": 0.002004,
+    "roi_protected_over_cost": 0.0
+  },
+  "ecosystem": {
+    "running": true,
+    "agents": {
+      "agent_payer": {
+        "agent_id": "agent_payer",
+        "status": "active",
+        "observe_only": false,
+        "balance_usdc": 0.088002,
+        "transactions": 327,
+        "last_decision": "ALLOW",
+        "last_error": "",
+        "last_cycle_at": "2026-04-20T14:29:25.515259+00:00",
+        "wallet_id": "",
+        "wallet_address": ""
+      },
+      "agent_attacker": {
+        "agent_id": "agent_attacker",
+        "status": "active",
+        "observe_only": false,
+        "balance_usdc": 0.087999,
+        "transactions": 126,
+        "last_decision": "ALLOW",
+        "last_error": "",
+        "last_cycle_at": "2026-04-20T14:29:27.767326+00:00",
+        "wallet_id": "",
+        "wallet_address": ""
+      },
+      "agent_monitor": {
+        "agent_id": "agent_monitor",
+        "status": "active",
+        "observe_only": false,
+        "balance_usdc": 0.088999,
+        "transactions": 0,
+        "last_decision": "N/A",
+        "last_error": "",
+        "last_cycle_at": "2026-04-20T14:29:26.351219+00:00",
+        "wallet_id": "",
+        "wallet_address": ""
+      },
+      "agent_learner": {
+        "agent_id": "agent_learner",
+        "status": "active",
+        "observe_only": false,
+        "balance_usdc": 0.088005,
+        "transactions": 224,
+        "last_decision": "ALLOW",
+        "last_error": "",
+        "last_cycle_at": "2026-04-20T14:29:24.849602+00:00",
+        "wallet_id": "",
+        "wallet_address": ""
+      }
+    }
+  },
+  "margin_story": {
+    "arc_fee_assumption_usdc": 3e-06,
+    "ethereum_fee_example_usdc": 0.5,
+    "polygon_fee_example_usdc": 0.01,
+    "why_arc": "Sub-cent pricing breaks on traditional gas; Arc keeps fee << service price."
+  }
+}
