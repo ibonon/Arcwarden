@@ -14,10 +14,10 @@ from loguru import logger
 from config import settings
 from modules.memory import memory
 from modules.treasury import treasury
-from clients.arc_client import arc_client
-from agent.core import agent
+from clients.integrations import arc_client
+from agent.loop import agent
 from ecosystem.orchestrator import ecosystem_orchestrator
-from modules.policy_brain import policy_brain
+from modules.ai_engines import policy_brain
 
 
 @asynccontextmanager
@@ -55,9 +55,10 @@ async def lifespan(app: FastAPI):
     # ── Start autonomous agent loop ───────────────────────────────────────────
     await agent.start()
     logger.info("[MAIN] Agent core running")
-    await ecosystem_orchestrator.start()
+    # Ecosystem orchestrator represents the external simulated actors.
+    # It must NOT be started on boot, but left to the "Deploy Live Agent" button
     app.state.ecosystem_orchestrator = ecosystem_orchestrator
-    logger.info("[MAIN] Ecosystem orchestrator running")
+    logger.info("[MAIN] Ecosystem orchestrator registered (awaiting /simulate caller)")
 
     logger.info("[MAIN] 🟢 ArcWarden ready → http://localhost:8000")
     logger.info("[MAIN] 📊 Dashboard → run: streamlit run dashboard/app.py")

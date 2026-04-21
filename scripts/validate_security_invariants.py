@@ -4,9 +4,8 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from agent.policy import AgentMode
-from modules.decision_engine import decision_engine
-from modules.risk_engine import ActionInput, risk_engine
+from agent.loop import AgentMode
+from modules.security_engine import decision_engine, ActionInput, risk_engine
 
 
 async def run():

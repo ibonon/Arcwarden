@@ -54,6 +54,11 @@ def check(base_url: str, env_path: Path) -> int:
             issues.append("/health returned non-ok status")
         if not demo_mode and health.get("demo_mode", True):
             issues.append("/health still reports demo_mode=true")
+        arc_runtime_mode = health.get("arc_runtime_mode")
+        if not demo_mode and arc_runtime_mode != "real":
+            issues.append(f"/health arc_runtime_mode is {arc_runtime_mode}, expected real")
+        if demo_mode and arc_runtime_mode != "demo":
+            issues.append(f"/health arc_runtime_mode is {arc_runtime_mode}, expected demo")
         notes.append(f"Health OK: mode={health.get('mode')} demo_mode={health.get('demo_mode')}")
     except Exception as exc:
         issues.append(f"Cannot query /health: {exc}")
@@ -65,13 +70,27 @@ def check(base_url: str, env_path: Path) -> int:
     try:
         report = client.get(f"{base_url}/demo/report").json()
         onchain = report.get("onchain_proof", {})
-        tx_count = int(onchain.get("valid_tx_count", 0))
+        tx_count = int(onchain.get("confirmed_onchain_tx_count", onchain.get("valid_tx_count", 0)))
+        simulated_tx_count = int(onchain.get("simulated_tx_count", 0))
         target_met = bool(onchain.get("target_50_met", False))
-        notes.append(f"demo/report valid_tx_count={tx_count}")
+        notes.append(f"demo/report confirmed_onchain_tx_count={tx_count} simulated_tx_count={simulated_tx_count}")
+        decisions = report.get("economics", {}).get("treasury", {})
+        if decisions == {}:
+            issues.append("report missing economics.treasury state")
+        # Require defensive behavior evidence in run.
+        stats = client.get(f"{base_url}/stats").json().get("decisions", {})
+        if int(stats.get("block", 0)) <= 0:
+            issues.append("No BLOCK decisions observed; defense behavior not demonstrated.")
+        if int(stats.get("escalate", 0)) <= 0:
+            issues.append("No ESCALATE decisions observed; escalation behavior not demonstrated.")
+        if int(stats.get("patterns_learned", 0)) <= 0:
+            issues.append("No learned patterns observed; memory loop not demonstrated.")
         if tx_count < 50:
             issues.append("valid_tx_count < 50 (run ecosystem longer for compliance).")
         if not target_met:
             issues.append("target_50_met=false in /demo/report.")
+        if not demo_mode and simulated_tx_count > 0:
+            issues.append("Non-zero simulated_tx_count while DEMO_MODE=false.")
     except Exception as exc:
         issues.append(f"Cannot query /demo/report: {exc}")
 

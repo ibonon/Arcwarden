@@ -2,7 +2,7 @@ from dataclasses import dataclass
 
 from loguru import logger
 
-from clients.circle_client import circle_client
+from clients.integrations import circle_client
 from config import settings
 
 
@@ -17,10 +17,10 @@ class WalletSpec:
 class WalletFactory:
     async def initialize_agent_wallets(self) -> dict[str, WalletSpec]:
         specs = {
-            "payer": WalletSpec("agent_payer", settings.payer_wallet_id, "", 0.0),
-            "attacker": WalletSpec("agent_attacker", settings.attacker_wallet_id, "", 0.0),
-            "monitor": WalletSpec("agent_monitor", settings.monitor_wallet_id, "", 0.0),
-            "learner": WalletSpec("agent_learner", settings.learner_wallet_id, "", 0.0),
+            "payer": WalletSpec("agent_payer", settings.payer_wallet_id or "demo_payer_wallet_id", settings.payer_wallet_address, 0.0),
+            "attacker": WalletSpec("agent_attacker", settings.attacker_wallet_id or "demo_attacker_wallet_id", settings.attacker_wallet_address, 0.0),
+            "monitor": WalletSpec("agent_monitor", settings.monitor_wallet_id or "demo_monitor_wallet_id", settings.monitor_wallet_address, 0.0),
+            "learner": WalletSpec("agent_learner", settings.learner_wallet_id or "demo_learner_wallet_id", settings.learner_wallet_address, 0.0),
         }
         for key, spec in specs.items():
             if not spec.wallet_id:
@@ -37,8 +37,8 @@ class WalletFactory:
                 )
             else:
                 logger.info(f"[WALLETS] {spec.name} ready with {spec.balance_usdc:.6f} USDC")
-            # Address lookup is optional here because existing Circle client has no address endpoint.
-            spec.wallet_address = f"wallet:{spec.wallet_id}"
+            if not spec.wallet_address:
+                spec.wallet_address = f"wallet:{spec.wallet_id}"
             specs[key] = spec
         return specs
 

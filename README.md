@@ -22,6 +22,17 @@ ArcWarden is an **autonomous economic agent** that sells security services to ot
 
 **The loop is entirely closed. Zero human intervention.**
 
+## Reality Matrix (Important)
+
+- **DEMO_MODE=true**
+  - x402 flow, decisions, memory updates, and agent loops run end-to-end.
+  - Arc tx hashes are marked `0xSIM_...` and counted as simulated only.
+- **DEMO_MODE=false**
+  - Payment validation and decision logs rely on real Arc/Circle integrations.
+  - `/demo/report` uses `confirmed_onchain_tx_count` for compliance proof.
+
+ArcWarden intentionally reports simulation vs confirmed onchain separately.
+
 ---
 
 ## 🚀 Quick Start
@@ -45,20 +56,18 @@ cp .env.example .env
 uvicorn main:app --reload --port 8000
 ```
 
-### 4. Launch Dashboard (new terminal)
+### 4. Launch Command Center UI (new terminal)
 
 ```bash
-streamlit run dashboard/app.py
+cd demo-ui
+npm run dev
 ```
 
 ### 5. Run Simulation (70+ transactions)
 
 ```bash
-# Option A: via API
+# Triggers the 4 autonomous agents loop
 curl -X POST http://localhost:8000/simulate
-
-# Option B: direct
-python -m simulation.runner
 ```
 
 ### 6. One-click demo startup (Windows PowerShell)
@@ -80,7 +89,22 @@ venv\Scripts\python scripts/check_beast_ready.py
 Expected target:
 - `DEMO_MODE=false`
 - `/health` returns `demo_mode=false`
-- `/demo/report` returns `onchain_proof.valid_tx_count >= 50`
+- `/demo/report` returns `onchain_proof.confirmed_onchain_tx_count >= 50`
+- `/stats` shows non-zero `block`, `escalate`, and `patterns_learned`
+
+### Security Probe Harness (demo mode)
+
+Run automated probes for safe/suspicious/obvious-attack cases:
+
+```bash
+venv\Scripts\python scripts/security_probe_harness.py
+```
+
+### Minimal Security Regression Tests
+
+```bash
+venv\Scripts\python -m unittest tests.test_security_minimal
+```
 
 ## 🔑 Environment Variables
 
@@ -155,21 +179,20 @@ curl -X POST http://localhost:8000/evaluate \
 arcwarden/
 ├── main.py                   # FastAPI lifespan entry point
 ├── config.py                 # Pydantic Settings
-├── agent/core.py             # Autonomous 100ms agent loop
+├── agent/loop.py             # Autonomous 100ms agent loop & policy
 ├── modules/
-│   ├── gateway.py            # FastAPI + x402 middleware + endpoints
-│   ├── risk_engine.py        # numpy risk scoring R∈[0,1]
-│   ├── decision_engine.py    # ALLOW/BLOCK/ESCALATE + Arc logging
+│   ├── gateway.py            # FastAPI + x402 middleware + endpoints + reporting
+│   ├── security_engine.py    # numpy risk scoring & ALLOW/BLOCK/ESCALATE logic
+│   ├── ai_engines.py         # Claude API, policy critique & CrewAI fallbacks
 │   ├── treasury.py           # Circle DCW + P&L + mode management
-│   ├── escalation.py         # Claude API + fallback
 │   └── memory.py             # MemoClaw aiosqlite
 ├── clients/
-│   ├── arc_client.py         # web3.py Arc EVM wrapper
-│   └── circle_client.py      # Circle REST API wrapper
-├── simulation/
-│   ├── agents.py             # 10 agent profiles
-│   └── runner.py             # asyncio.gather orchestration
-├── dashboard/app.py          # Streamlit + Plotly UI
+│   └── integrations.py       # web3.py Arc + Circle REST wrappers
+├── ecosystem/
+│   ├── orchestrator.py       # multi-agent simulation run environment
+│   ├── agents.py             # Payer, attacker & learner agent profiles
+│   └── wallet_factory.py     # Circle Developer Wallets creation
+├── demo-ui/app/page.tsx      # Next.js Command Center (Premium Dashboard)
 └── db/schema.sql             # SQLite 5-table schema
 ```
 

@@ -13,16 +13,14 @@ from fastapi.responses import StreamingResponse
 from loguru import logger
 
 from config import settings
-from modules.risk_engine import risk_engine, ActionInput
-from modules.decision_engine import decision_engine, Decision
-from modules.escalation import escalation_engine
+from modules.security_engine import risk_engine, ActionInput, decision_engine, Decision
+from modules.ai_engines import escalation_engine, policy_brain
 from modules.treasury import treasury, TreasuryEmptyError
-from agent.policy import AgentMode
+from agent.loop import AgentMode
 from modules.memory import memory
-from clients.arc_client import arc_client
+from clients.integrations import arc_client
 from ecosystem.orchestrator import ecosystem_orchestrator
-from modules.reporting import generate_demo_report
-from modules.policy_brain import policy_brain
+from pathlib import Path
 
 
 # ────────────────────────────────────────────────────────────────────────────────
@@ -338,7 +336,59 @@ def register_routes(app: FastAPI):
     @app.get("/demo/report")
     async def demo_report():
         """Generate submission-grade demo report JSON and persist it to disk."""
-        return await generate_demo_report()
+        decisions = await memory.get_recent_decisions(limit=5000)
+        decision_total = len(decisions)
+        if settings.demo_mode:
+            simulated_tx = [d for d in decisions if str(d.get("arc_tx_hash", "")).startswith("0x")]
+            confirmed_onchain = []
+        else:
+            simulated_tx = [d for d in decisions if not d.get("arc_tx_hash", "")]
+            confirmed_onchain = [
+                d for d in decisions
+                if d.get("arc_tx_hash", "")
+                and not str(d.get("arc_tx_hash", "")).startswith("0xERROR_")
+            ]
+        treasury_state = treasury.get_state()
+        protected_usdc = float((await memory.get_stats()).get("usdc_saved", 0.0))
+        security_cost = float(treasury_state.get("total_spent", 0.0))
+        roi = (protected_usdc / security_cost) if security_cost > 0 else 0.0
+
+        report = {
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "demo_mode": settings.demo_mode,
+            "track_alignment": ["agent-to-agent-payment-loop", "per-api-monetization-engine"],
+            "pricing": {
+                "evaluate_usdc": settings.arcwarden_eval_price_usdc,
+                "escalate_usdc": settings.arcwarden_escalate_price_usdc,
+                "price_constraint_ok": settings.arcwarden_eval_price_usdc <= 0.01,
+            },
+            "onchain_proof": {
+                "decision_total": decision_total,
+                "simulated_tx_count": len(simulated_tx),
+                "confirmed_onchain_tx_count": len(confirmed_onchain),
+                "valid_tx_count": len(confirmed_onchain),
+                "target_50_met": len(confirmed_onchain) >= 50,
+                "recent_tx_hashes": [d.get("arc_tx_hash", "") for d in confirmed_onchain[-50:]],
+            },
+            "economics": {
+                "treasury": treasury_state,
+                "protected_usdc": protected_usdc,
+                "security_cost_usdc": security_cost,
+                "roi_protected_over_cost": roi,
+            },
+            "ecosystem": ecosystem_orchestrator.get_status(),
+            "margin_story": {
+                "arc_fee_assumption_usdc": 0.000003,
+                "ethereum_fee_example_usdc": 0.5,
+                "polygon_fee_example_usdc": 0.01,
+                "why_arc": "Sub-cent pricing breaks on traditional gas; Arc keeps fee << service price.",
+            },
+        }
+
+        out_path = Path(settings.demo_report_path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        return report
 
     @app.get("/demo/live")
     async def demo_live():
@@ -349,12 +399,27 @@ def register_routes(app: FastAPI):
                 stats = await memory.get_stats()
                 patterns = await memory.get_top_patterns(5)
                 agents = await memory.get_all_agents()
+                decisions = await memory.get_recent_decisions(5000)
+                simulated_tx_count = sum(
+                    1 for d in decisions if not d.get("arc_tx_hash", "")
+                )
+                confirmed_onchain_tx_count = sum(
+                    1
+                    for d in decisions
+                    if d.get("arc_tx_hash", "")
+                    and not str(d.get("arc_tx_hash", "")).startswith("0xERROR_")
+                )
                 allow_threshold, block_threshold = await policy_brain.get_thresholds()
                 latest_policy = await memory.get_latest_policy_update()
                 payload = {
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                     "treasury": treasury.get_state(),
                     "decisions": stats,
+                    "onchain_proof": {
+                        "simulated_tx_count": simulated_tx_count,
+                        "confirmed_onchain_tx_count": confirmed_onchain_tx_count,
+                        "target_50_met": confirmed_onchain_tx_count >= 50,
+                    },
                     "top_patterns": patterns,
                     "agents_tracked": len(agents),
                     "ecosystem": ecosystem_orchestrator.get_status(),

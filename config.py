@@ -15,10 +15,14 @@ class Settings(BaseSettings):
         default="0xArcWarden000000000000000000000000000000",
         env="ARCWARDEN_WALLET_ADDRESS"
     )
-    payer_wallet_id: str = Field(default="", env="PAYER_WALLET_ID")
-    attacker_wallet_id: str = Field(default="", env="ATTACKER_WALLET_ID")
-    monitor_wallet_id: str = Field(default="", env="MONITOR_WALLET_ID")
-    learner_wallet_id: str = Field(default="", env="LEARNER_WALLET_ID")
+    payer_wallet_id: str = Field(default="demo_payer_wallet_id", env="PAYER_WALLET_ID")
+    payer_wallet_address: str = Field(default="", env="PAYER_WALLET_ADDRESS")
+    attacker_wallet_id: str = Field(default="demo_attacker_wallet_id", env="ATTACKER_WALLET_ID")
+    attacker_wallet_address: str = Field(default="", env="ATTACKER_WALLET_ADDRESS")
+    monitor_wallet_id: str = Field(default="demo_monitor_wallet_id", env="MONITOR_WALLET_ID")
+    monitor_wallet_address: str = Field(default="", env="MONITOR_WALLET_ADDRESS")
+    learner_wallet_id: str = Field(default="demo_learner_wallet_id", env="LEARNER_WALLET_ID")
+    learner_wallet_address: str = Field(default="", env="LEARNER_WALLET_ADDRESS")
 
     # ─── Arc Testnet ──────────────────────────────────────────────────────────
     arc_rpc_url: str = Field(

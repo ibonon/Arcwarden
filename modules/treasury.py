@@ -8,8 +8,8 @@ from dataclasses import dataclass, field
 from typing import Optional
 from loguru import logger
 from config import settings
-from clients.circle_client import circle_client
-from agent.policy import (
+from clients.integrations import circle_client
+from agent.loop import (
     AgentMode, determine_mode, should_escalate, is_self_protection,
     BALANCE_NORMAL_THRESHOLD, BALANCE_DEGRADED_THRESHOLD, BALANCE_EMERGENCY_THRESHOLD,
 )
