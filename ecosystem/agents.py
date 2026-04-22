@@ -14,6 +14,7 @@ from loguru import logger
 
 from clients.integrations import circle_client
 from config import settings
+from ecosystem.address_pool import AddressPool
 
 
 @dataclass
@@ -172,20 +173,25 @@ class BaseAutonomousAgent(abc.ABC):
         raise NotImplementedError
 
 
-PAYER_DESTINATIONS = [
-    "0xabc12345678901234567890123456789012345678",
-    "0xdef12345678901234567890123456789012345678",
-    "0x123abc45678901234567890123456789012345678",
-]
-
-
 class PayerAgent(BaseAutonomousAgent):
     async def run_cycle(self):
+        val = random.random()
+        if val < 0.70:
+            amount = round(random.uniform(0.01, 0.08), 4)
+            destination = AddressPool.get_safe_destination()
+        elif val < 0.90:
+            avg = 0.045
+            amount = round(avg * random.uniform(3, 6), 4)
+            destination = AddressPool.get_safe_destination()
+        else:
+            amount = round(random.uniform(0.01, 0.08), 4)
+            destination = AddressPool.get_new_destination()
+            
         action = {
             "agent_id": self.agent_id,
             "action_type": random.choice(["transfer", "api_call", "data_access"]),
-            "amount_usdc": round(random.uniform(0.01, 0.08), 4),
-            "destination": random.choice(PAYER_DESTINATIONS),
+            "amount_usdc": amount,
+            "destination": destination,
             "context": {"frequency_last_minute": random.randint(1, 4)},
         }
         result = await self.call_evaluate(action)
@@ -199,25 +205,32 @@ class PayerAgent(BaseAutonomousAgent):
         elif decision == "ESCALATE":
             await self.call_escalate(action)
 
-
 class AttackerAgent(BaseAutonomousAgent):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._history_amounts: list[float] = [0.03, 0.05, 0.04]
         self._strategy_idx = 0
-        self._known_bad_destination = "0xdead0000000000000000000000000000000000ff"
+        self._tx_count = 0
+        self.decision_latencies: list[dict] = []
 
     def _next_attack_action(self) -> dict[str, Any]:
-        strategy = ["high_amount", "high_frequency", "unknown_destination"][self._strategy_idx % 3]
+        strategy = ["strat_a_brute", "strat_b_subtle", "strat_c_drain"][self._strategy_idx % 3]
         self._strategy_idx += 1
         baseline = sum(self._history_amounts) / max(1, len(self._history_amounts))
-        amount = round(baseline * random.uniform(50, 200), 4)
-        destination = (
-            self._known_bad_destination
-            if strategy != "unknown_destination"
-            else f"0x{random.getrandbits(160):040x}"
-        )
-        context_freq = 15 if strategy == "high_frequency" else random.randint(2, 6)
+        
+        if strategy == "strat_a_brute":
+            amount = round(baseline * random.uniform(50, 200), 4)
+            destination = AddressPool.get_attacker_destination()
+            context_freq = random.randint(2, 6)
+        elif strategy == "strat_b_subtle":
+            amount = round(baseline * 8, 4)
+            destination = AddressPool.get_safe_destination() 
+            context_freq = random.randint(3, 6)
+        else: # strat_c_drain
+            amount = round(baseline * random.uniform(0.8, 1.2), 4)
+            destination = AddressPool.get_attacker_destination()
+            context_freq = random.randint(20, 30) # High frequency!
+            
         return {
             "agent_id": self.agent_id,
             "action_type": "transfer",
@@ -227,12 +240,27 @@ class AttackerAgent(BaseAutonomousAgent):
         }
 
     async def run_cycle(self):
+        self._tx_count += 1
         action = self._next_attack_action()
         result = await self.call_evaluate(action)
         decision = result.get("decision", "UNKNOWN")
+        
+        # Track latency and pattern weight for Dashboard learning curve
+        self.decision_latencies.append({
+            'tx': self._tx_count,
+            'latency_ms': result.get('processing_time_ms', 0),
+            'decision': decision,
+        })
+        
         if decision == "BLOCK":
             logger.warning(f"[{self.agent_id}] BLOCKed; replaying same pattern")
-            await self.call_evaluate(action)
+            result_replay = await self.call_evaluate(action)
+            self._tx_count += 1
+            self.decision_latencies.append({
+                'tx': self._tx_count,
+                'latency_ms': result_replay.get('processing_time_ms', 0),
+                'decision': result_replay.get('decision', 'UNKNOWN'),
+            })
         elif decision == "ESCALATE":
             await self.call_escalate(action)
 
@@ -240,53 +268,82 @@ class AttackerAgent(BaseAutonomousAgent):
 class LearnerAgent(BaseAutonomousAgent):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self._phase = "warmup"
-        self._warmup_allow = 0
+        self._tx_count = 0
         self._latencies_before: list[float] = []
         self._latencies_after: list[float] = []
 
-    def _normal_action(self) -> dict[str, Any]:
-        return {
-            "agent_id": self.agent_id,
-            "action_type": "transfer",
-            "amount_usdc": 0.04,
-            "destination": "0xabc12345678901234567890123456789012345678",
-            "context": {"frequency_last_minute": 2},
-        }
-
-    def _attack_like_action(self) -> dict[str, Any]:
-        return {
-            "agent_id": self.agent_id,
-            "action_type": "transfer",
-            "amount_usdc": 30.0,
-            "destination": "0xdead0000000000000000000000000000000000ff",
-            "context": {"frequency_last_minute": 10, "learning_phase": True},
-        }
-
     async def run_cycle(self):
-        action = self._normal_action() if self._phase == "warmup" else self._attack_like_action()
+        self._tx_count += 1
+        if self._tx_count <= 3:
+            # Phase 1: Normal
+            amount = 0.04
+            destination = AddressPool.KNOWN_SAFE[0]
+            freq = 2
+            phase = "warmup"
+        elif self._tx_count <= 6:
+            # Phase 2: Gray zone
+            amount = 0.04 * random.uniform(2, 4)
+            destination = AddressPool.KNOWN_SAFE[1]
+            freq = 5
+            phase = "learn_attack"
+        else:
+            # Phase 3: Attack
+            amount = 30.0
+            destination = AddressPool.get_attacker_destination()
+            freq = 10
+            phase = "attack"
+            
+        action = {
+            "agent_id": self.agent_id,
+            "action_type": "transfer",
+            "amount_usdc": round(amount, 4),
+            "destination": destination,
+            "context": {"frequency_last_minute": freq, "learning_phase": phase},
+        }
+        
         t0 = time.perf_counter()
         result = await self.call_evaluate(action)
         latency_ms = (time.perf_counter() - t0) * 1000
         decision = result.get("decision", "UNKNOWN")
 
-        if self._phase == "warmup":
-            if decision == "ALLOW":
-                self._warmup_allow += 1
-            if self._warmup_allow >= 3:
-                self._phase = "learn_attack"
-                logger.info(f"[{self.agent_id}] warmup complete, switching to attack mimic")
+        if decision == "BLOCK":
+            self._latencies_after.append(latency_ms)
         else:
-            if decision == "BLOCK":
-                self._latencies_after.append(latency_ms)
-            else:
-                self._latencies_before.append(latency_ms)
-            if self._latencies_after and self._latencies_before:
-                before = sum(self._latencies_before) / len(self._latencies_before)
-                after = sum(self._latencies_after) / len(self._latencies_after)
-                logger.info(f"[{self.agent_id}] detection latency before={before:.1f}ms after={after:.1f}ms")
-            if decision == "ESCALATE":
-                await self.call_escalate(action)
+            self._latencies_before.append(latency_ms)
+            
+        if self._latencies_after and self._latencies_before:
+            before = sum(self._latencies_before) / len(self._latencies_before)
+            after = sum(self._latencies_after) / len(self._latencies_after)
+            logger.info(f"[{self.agent_id}] detection latency before={before:.1f}ms after={after:.1f}ms")
+            
+        if decision == "ESCALATE":
+            await self.call_escalate(action)
+
+
+class GrayZoneAgent(BaseAutonomousAgent):
+    async def run_cycle(self):
+        avg = 0.05
+        amount = round(avg * random.uniform(4, 9), 4)
+        
+        if random.random() > 0.5:
+            destination = AddressPool.get_safe_destination()
+        else:
+            destination = AddressPool.get_new_destination()
+            
+        freq = random.randint(4, 7)
+        
+        action = {
+            "agent_id": self.agent_id,
+            "action_type": "transfer",
+            "amount_usdc": amount,
+            "destination": destination,
+            "context": {"frequency_last_minute": freq},
+        }
+        
+        result = await self.call_evaluate(action)
+        decision = result.get("decision", "UNKNOWN")
+        if decision == "ESCALATE":
+            await self.call_escalate(action)
 
 
 class MonitorAgent(BaseAutonomousAgent):
@@ -324,4 +381,5 @@ __all__ = [
     "AttackerAgent",
     "LearnerAgent",
     "MonitorAgent",
+    "GrayZoneAgent",
 ]

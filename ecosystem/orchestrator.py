@@ -3,8 +3,14 @@ from typing import Any
 
 from loguru import logger
 
-from ecosystem.agents import AttackerAgent, LearnerAgent, MonitorAgent, PayerAgent
+from ecosystem.agents import AttackerAgent, LearnerAgent, MonitorAgent, PayerAgent, GrayZoneAgent
 from ecosystem.wallet_factory import wallet_factory
+from modules.treasury import treasury
+
+async def on_mode_change(old, new):
+    logger.warning(f"🔄 MODE CHANGE: {old} → {new}")
+    impact = "Escalation désactivée" if new == "EMERGENCY" else "Escalation réduite" if new == "DEGRADED" else "Fonctionnement normal"
+    logger.warning(f"   Impact: {impact}")
 
 
 class EcosystemOrchestrator:
@@ -45,10 +51,18 @@ class EcosystemOrchestrator:
                 min_cycle_s=1,
                 max_cycle_s=2,
             ),
+            "agent_grayzone": GrayZoneAgent(
+                agent_id="agent_grayzone",
+                wallet_id=wallets["grayzone"].wallet_id,
+                wallet_address=wallets["grayzone"].wallet_address,
+                min_cycle_s=1,
+                max_cycle_s=2,
+            ),
         }
+        treasury.on_mode_change(on_mode_change)
         await asyncio.gather(*(agent.start() for agent in self._agents.values()), return_exceptions=True)
         self._running = True
-        logger.info("[ECOSYSTEM] 4 autonomous agents started")
+        logger.info("[ECOSYSTEM] 5 autonomous agents started")
 
     async def stop(self):
         if not self._running:

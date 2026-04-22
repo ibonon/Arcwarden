@@ -168,6 +168,42 @@ div[data-testid="stDataFrame"] { border-radius: 12px !important; }
 
 /* Plotly chart background */
 .js-plotly-plot .plotly { border-radius: 12px !important; }
+
+/* Flow Monitor rows */
+.flow-row {
+    background: var(--bg-card-2);
+    border-radius: 10px;
+    padding: 0.55rem 1rem;
+    margin-bottom: 0.35rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-left: 3px solid var(--accent-blue);
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.78rem;
+    transition: background 0.15s;
+}
+.flow-row:hover { background: #1e2d47; }
+.flow-row.danger { border-left-color: var(--accent-red); }
+.flow-row.warning { border-left-color: var(--accent-yellow); }
+
+/* Service Registry rows */
+.svc-row {
+    background: var(--bg-card-2);
+    border-radius: 10px;
+    padding: 0.55rem 1rem;
+    margin-bottom: 0.35rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-left: 3px solid var(--accent-purple);
+    font-size: 0.8rem;
+    transition: background 0.15s;
+}
+.svc-row:hover { background: #1e2d47; }
+.svc-row.verified  { border-left-color: var(--accent-green); }
+.svc-row.suspicious{ border-left-color: var(--accent-yellow); }
+.svc-row.malicious { border-left-color: var(--accent-red); }
 </style>
 """, unsafe_allow_html=True)
 
@@ -248,6 +284,26 @@ def fetch_ecosystem_status():
         return {"running": False, "agents": {}}
 
 
+@st.cache_data(ttl=2)
+def fetch_flows_active():
+    """Fetch active splitting flows from the last 10 minutes."""
+    try:
+        r = httpx.get(f"{API_URL}/flows/active", timeout=3.0)
+        return r.json() if r.status_code == 200 else []
+    except Exception:
+        return []
+
+
+@st.cache_data(ttl=2)
+def fetch_services_top():
+    """Fetch top 10 services by volume from the registry."""
+    try:
+        r = httpx.get(f"{API_URL}/services/top", timeout=3.0)
+        return r.json() if r.status_code == 200 else []
+    except Exception:
+        return []
+
+
 # ────────────────────────────────────────────────────────────────────────────────
 # Load Data
 # ────────────────────────────────────────────────────────────────────────────────
@@ -259,6 +315,8 @@ ecosystem    = fetch_ecosystem_status()
 patterns_raw = stats_data.get("top_patterns", [])
 recent_rows  = fetch_recent_decisions()
 treasury_log = fetch_treasury_log()
+flows_active = fetch_flows_active()
+services_top = fetch_services_top()
 
 allow_count   = decisions.get("allow", 0)
 block_count   = decisions.get("block", 0)
@@ -398,7 +456,134 @@ with t4:
 
 
 # ────────────────────────────────────────────────────────────────────────────────
-# Row 3 — Live Feed + Risk Distribution
+# Row 3 — Flow Monitor + Service Registry
+# ────────────────────────────────────────────────────────────────────────────────
+
+col_flow, col_svc = st.columns([1, 1])
+
+with col_flow:
+    st.markdown('<div class="section-title">🌊 Flow Monitor — Splitting Detector (10 min)</div>', unsafe_allow_html=True)
+
+    if flows_active:
+        flow_html = '<div style="max-height:260px;overflow-y:auto">'
+        for f in flows_active:
+            ratio      = f.get("ratio_vs_avg", 0)
+            total      = f.get("total_amount", 0)
+            count      = f.get("tx_count", 0)
+            dest       = f.get("destination", "")[:14]
+            agent_raw  = f.get("agent_id", "")
+            agent_short = agent_raw.replace("agent_", "")[:12]
+
+            if ratio > 15:
+                color_icon = "🔴"
+                row_cls    = "danger"
+                ratio_color = "#ef4444"
+            elif ratio > 8:
+                color_icon = "🟡"
+                row_cls    = "warning"
+                ratio_color = "#f59e0b"
+            else:
+                color_icon = "🟢"
+                row_cls    = ""
+                ratio_color = "#10b981"
+
+            flow_html += f"""
+            <div class="flow-row {row_cls}">
+              <div>
+                <span style="color:#e2e8f0;font-weight:600">{color_icon} {agent_short}</span>
+                <span style="color:#64748b"> → </span>
+                <span style="color:#93c5fd">{dest}…</span>
+              </div>
+              <div style="display:flex;gap:1.2rem;align-items:center">
+                <span style="color:#f1f5f9">${total:.4f}</span>
+                <span style="color:#94a3b8">{count} tx</span>
+                <span style="color:{ratio_color};font-weight:700">{ratio:.0f}×</span>
+              </div>
+            </div>"""
+        flow_html += '</div>'
+        st.markdown(flow_html, unsafe_allow_html=True)
+    else:
+        st.markdown("""
+        <div style="background:#111827;border:1px solid rgba(59,130,246,0.1);border-radius:12px;
+                    padding:1.5rem;color:#475569;text-align:center;font-size:0.83rem">
+            No active flows in the last 10 min.<br>
+            <span style="font-size:0.75rem">Launch the simulation to see splitting patterns emerge.</span>
+        </div>""", unsafe_allow_html=True)
+
+with col_svc:
+    st.markdown('<div class="section-title">🏪 Service Registry — Destination Reputation</div>', unsafe_allow_html=True)
+
+    TRUST_ICONS = {
+        "VERIFIED":   ("✅", "verified"),
+        "NEUTRAL":    ("⬜", ""),
+        "SUSPICIOUS": ("⚠️", "suspicious"),
+        "MALICIOUS":  ("🚨", "malicious"),
+    }
+
+    if services_top:
+        svc_html = '<div style="max-height:220px;overflow-y:auto">'
+        for svc in services_top:
+            trust      = svc.get("trust", "NEUTRAL")
+            icon, cls  = TRUST_ICONS.get(trust, ("❓", ""))
+            name       = svc.get("name") or (svc["address"][:16] + "…")
+            cat        = svc.get("category", "unknown")
+            recv       = svc.get("total_received_usdc", 0)
+            payers     = svc.get("unique_payers", 0)
+            complaints = svc.get("complaints", 0)
+            complaint_color = "#ef4444" if complaints > 0 else "#64748b"
+
+            svc_html += f"""
+            <div class="svc-row {cls}">
+              <div>
+                <span style="font-weight:600;color:#e2e8f0">{icon} {name}</span>
+                <span style="color:#64748b;font-size:0.72rem;margin-left:0.5rem">{cat}</span>
+              </div>
+              <div style="display:flex;gap:1rem;align-items:center;font-size:0.75rem">
+                <span style="color:#10b981">${recv:.4f}</span>
+                <span style="color:#94a3b8">{payers}p</span>
+                <span style="color:{complaint_color};font-weight:700">{complaints}⚠</span>
+              </div>
+            </div>"""
+        svc_html += '</div>'
+        st.markdown(svc_html, unsafe_allow_html=True)
+    else:
+        st.markdown("""
+        <div style="background:#111827;border:1px solid rgba(139,92,246,0.1);border-radius:12px;
+                    padding:1.5rem;color:#475569;text-align:center;font-size:0.83rem">
+            No services tracked yet.<br>
+            <span style="font-size:0.75rem">Starts populating once /evaluate is called.</span>
+        </div>""", unsafe_allow_html=True)
+
+    # Demo complaint button
+    st.markdown('<div style="margin-top:0.6rem"></div>', unsafe_allow_html=True)
+    if st.button("🚨 Simuler une plainte (demo)", key="btn_complain", use_container_width=True):
+        # Target the first non-VERIFIED service, or the first result
+        target = None
+        for svc in services_top:
+            if svc.get("trust") not in ("VERIFIED", "MALICIOUS"):
+                target = svc["address"]
+                break
+        if not target and services_top:
+            target = services_top[-1]["address"]
+
+        if target:
+            try:
+                resp = httpx.post(
+                    f"{API_URL}/services/complain",
+                    params={"agent_id": "demo_judge", "service_address": target,
+                            "reason": "demo_complaint_for_judges"},
+                    timeout=5.0,
+                )
+                data = resp.json()
+                new_trust = data.get("new_trust_level", "?")
+                st.success(f"Complaint filed → trust now **{new_trust}**. Accumulate 5 to reach MALICIOUS.")
+            except Exception as e:
+                st.error(f"API unreachable: {e}")
+        else:
+            st.info("No eligible service to complain about yet.")
+
+# ────────────────────────────────────────────────────────────────────────────────
+# Row 4 — Live Feed + Risk Distribution
 # ────────────────────────────────────────────────────────────────────────────────
 
 col_feed, col_chart = st.columns([3, 2])

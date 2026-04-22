@@ -21,6 +21,7 @@ class WalletFactory:
             "attacker": WalletSpec("agent_attacker", settings.attacker_wallet_id or "demo_attacker_wallet_id", settings.attacker_wallet_address, 0.0),
             "monitor": WalletSpec("agent_monitor", settings.monitor_wallet_id or "demo_monitor_wallet_id", settings.monitor_wallet_address, 0.0),
             "learner": WalletSpec("agent_learner", settings.learner_wallet_id or "demo_learner_wallet_id", settings.learner_wallet_address, 0.0),
+            "grayzone": WalletSpec("agent_grayzone", settings.grayzone_wallet_id or "demo_grayzone_wallet_id", settings.grayzone_wallet_address, 0.0),
         }
         for key, spec in specs.items():
             if not spec.wallet_id:

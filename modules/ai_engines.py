@@ -2,31 +2,40 @@
 ArcWarden v3.0 — AI Engines
 Combines policy critique, crew decision fallback, agent graph logic, and Claude escalation.
 """
+
 import asyncio
 import json
 from typing import Any, TypedDict
-from pydantic import BaseModel
-from loguru import logger
 
+from loguru import logger
+from pydantic import BaseModel
+
+from agent.loop import AgentMode
 from config import settings
+from modules.llm_gateway import llm_gateway
 from modules.memory import memory
 
 # Optional dependencies
 try:
     import anthropic
+
     ANTHROPIC_AVAILABLE = True
 except ImportError:
     ANTHROPIC_AVAILABLE = False
     logger.warning("[AI] anthropic SDK not installed")
 
 try:
+    from crewai import LLM as CrewLLM
     from crewai import Agent, Crew, Process, Task
+
     CREWAI_AVAILABLE = True
 except ImportError:
     CREWAI_AVAILABLE = False
+    CrewLLM = None  # type: ignore
 
 try:
     from langgraph.graph import END, StateGraph
+
     LANGGRAPH_AVAILABLE = True
 except ImportError:
     LANGGRAPH_AVAILABLE = False
@@ -44,8 +53,12 @@ class PolicyBrain:
     async def initialize(self):
         latest = await memory.get_latest_policy_update()
         if latest:
-            self.allow_threshold = float(latest.get("allow_threshold", self.allow_threshold))
-            self.block_threshold = float(latest.get("block_threshold", self.block_threshold))
+            self.allow_threshold = float(
+                latest.get("allow_threshold", self.allow_threshold)
+            )
+            self.block_threshold = float(
+                latest.get("block_threshold", self.block_threshold)
+            )
             logger.info(
                 f"[POLICY_BRAIN] loaded adaptive thresholds allow<{self.allow_threshold:.3f} block>={self.block_threshold:.3f}"
             )
@@ -54,10 +67,20 @@ class PolicyBrain:
         async with self._lock:
             return self.allow_threshold, self.block_threshold
 
-    async def _fallback_adjustment(self, episodes: list[dict]) -> tuple[float, float, str]:
+    async def _fallback_adjustment(
+        self, episodes: list[dict]
+    ) -> tuple[float, float, str]:
         allow_th, block_th = await self.get_thresholds()
-        risky_allow = sum(1 for e in episodes if e["decision"] == "ALLOW" and float(e["risk_score"]) >= block_th)
-        safe_block = sum(1 for e in episodes if e["decision"] == "BLOCK" and float(e["risk_score"]) < allow_th)
+        risky_allow = sum(
+            1
+            for e in episodes
+            if e["decision"] == "ALLOW" and float(e["risk_score"]) >= block_th
+        )
+        safe_block = sum(
+            1
+            for e in episodes
+            if e["decision"] == "BLOCK" and float(e["risk_score"]) < allow_th
+        )
         if risky_allow > safe_block and risky_allow > 2:
             allow_th = max(0.2, allow_th - 0.02)
             block_th = max(allow_th + 0.1, block_th - 0.01)
@@ -75,7 +98,7 @@ class PolicyBrain:
         allow_th, block_th = await self.get_thresholds()
         new_allow, new_block, rationale = allow_th, block_th, "unchanged"
 
-        if ANTHROPIC_AVAILABLE and settings.anthropic_api_key != "demo_key":
+        if llm_gateway.is_available():
             prompt = {
                 "current_allow_threshold": allow_th,
                 "current_block_threshold": block_th,
@@ -86,32 +109,34 @@ class PolicyBrain:
                     "gap_min": 0.10,
                 },
             }
-            system = (
-                "You are ArcWarden self-critique engine. Return only JSON: "
-                '{"allow_threshold":0.35,"block_threshold":0.65,"rationale":"short"}'
+            system = "You are ArcWarden self-critique engine. Return only JSON."
+
+            data, status = await llm_gateway.call_json_model(
+                system_prompt=system,
+                user_payload=prompt,
+                max_tokens=150,
+                required_keys={"allow_threshold", "block_threshold", "rationale"},
+                timeout=4.0,
+                context_id="policy_brain_self_critique",
             )
-            try:
-                async with asyncio.timeout(4.0):
-                    client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
-                    msg = await client.messages.create(
-                        model=settings.decision_ai_model,
-                        max_tokens=150,
-                        system=system,
-                        messages=[{"role": "user", "content": json.dumps(prompt)}],
-                    )
-                data = json.loads(msg.content[0].text.strip())
+
+            if data:
                 new_allow = float(data.get("allow_threshold", allow_th))
                 new_block = float(data.get("block_threshold", block_th))
                 rationale = str(data.get("rationale", "ai_update"))
-            except Exception as exc:
-                logger.warning(f"[POLICY_BRAIN] AI critique fallback: {exc}")
-                new_allow, new_block, rationale = await self._fallback_adjustment(episodes)
+            else:
+                logger.warning(f"[POLICY_BRAIN] AI critique fallback: {status}")
+                new_allow, new_block, rationale = await self._fallback_adjustment(
+                    episodes
+                )
         else:
             new_allow, new_block, rationale = await self._fallback_adjustment(episodes)
 
         new_allow = min(0.50, max(0.20, new_allow))
         new_block = min(0.90, max(new_allow + 0.10, new_block))
-        changed = abs(new_allow - allow_th) >= 0.001 or abs(new_block - block_th) >= 0.001
+        changed = (
+            abs(new_allow - allow_th) >= 0.001 or abs(new_block - block_th) >= 0.001
+        )
         if not changed:
             await memory.record_policy_update(
                 allow_th,
@@ -124,7 +149,9 @@ class PolicyBrain:
         async with self._lock:
             self.allow_threshold = new_allow
             self.block_threshold = new_block
-        await memory.record_policy_update(new_allow, new_block, rationale, source="self_critique")
+        await memory.record_policy_update(
+            new_allow, new_block, rationale, source="self_critique"
+        )
         logger.info(
             f"[POLICY_BRAIN] thresholds updated allow<{new_allow:.3f} block>={new_block:.3f} reason={rationale}"
         )
@@ -142,9 +169,25 @@ class CrewDecisionBrain:
             return None
         if not ANTHROPIC_AVAILABLE or settings.anthropic_api_key == "demo_key":
             return None
+        if CrewLLM is None:
+            return None
+
+        # ── Build Claude LLM via CrewAI native LLM class ─────────────────
+        try:
+            crew_llm = CrewLLM(
+                model=f"anthropic/{settings.decision_ai_model}",
+                api_key=settings.anthropic_api_key,
+                timeout=settings.decision_ai_timeout_s + 3,
+                max_tokens=512,
+            )
+        except Exception as exc:
+            logger.warning(f"[CREW_BRAIN] Failed to build CrewLLM: {exc}")
+            return None
 
         episodes = await memory.get_recent_episodes(100)
-        recent_for_agent = [e for e in episodes if e.get("agent_id") == payload.get("agent_id")][:15]
+        recent_for_agent = [
+            e for e in episodes if e.get("agent_id") == payload.get("agent_id")
+        ][:15]
         memory_note = (
             f"episodes={len(recent_for_agent)}, "
             f"risky_allow={sum(1 for e in recent_for_agent if e.get('outcome_label') == 'risky_allow')}, "
@@ -157,6 +200,7 @@ class CrewDecisionBrain:
             backstory="Plans what analysis matters most for fast and safe decisions.",
             allow_delegation=True,
             verbose=False,
+            llm=crew_llm,
         )
         risk_analyst = Agent(
             role="Risk Analyst",
@@ -164,6 +208,7 @@ class CrewDecisionBrain:
             backstory="Expert in risk scoring, anomaly detection, and attack patterns.",
             allow_delegation=False,
             verbose=False,
+            llm=crew_llm,
         )
         treasurer = Agent(
             role="Treasurer",
@@ -171,6 +216,7 @@ class CrewDecisionBrain:
             backstory="Balances security quality with escalation cost and service economics.",
             allow_delegation=False,
             verbose=False,
+            llm=crew_llm,
         )
 
         planner_task = Task(
@@ -209,17 +255,22 @@ class CrewDecisionBrain:
 
         try:
             async with asyncio.timeout(settings.decision_ai_timeout_s + 3):
+                logger.debug(
+                    f"[CREW_BRAIN] Launching 3-agent crew for agent={payload.get('agent_id')} R={payload.get('risk_score', 0):.3f}"
+                )
                 result = await crew.kickoff_async()
             text = str(result).strip()
             start = text.find("{")
             end = text.rfind("}")
             if start == -1 or end == -1:
                 return None
-            data = json.loads(text[start:end + 1])
+            data = json.loads(text[start : end + 1])
             decision = str(data.get("decision", "")).upper()
             if decision not in {"ALLOW", "BLOCK", "ESCALATE"}:
                 return None
-            if decision == "ESCALATE" and not bool(payload.get("escalation_available", False)):
+            if decision == "ESCALATE" and not bool(
+                payload.get("escalation_available", False)
+            ):
                 return None
             return {
                 "decision": decision,
@@ -251,6 +302,7 @@ class DecisionState(TypedDict, total=False):
     reason: str
     llm_confidence: float
 
+
 class AgentPolicyGraph:
     def __init__(self):
         self.available = LANGGRAPH_AVAILABLE
@@ -274,8 +326,12 @@ class AgentPolicyGraph:
         else:
             allow_n = sum(1 for e in recent if e.get("decision") == "ALLOW")
             block_n = sum(1 for e in recent if e.get("decision") == "BLOCK")
-            risky_allow = sum(1 for e in recent if e.get("outcome_label") == "risky_allow")
-            safe_block = sum(1 for e in recent if e.get("outcome_label") == "safe_block")
+            risky_allow = sum(
+                1 for e in recent if e.get("outcome_label") == "risky_allow"
+            )
+            safe_block = sum(
+                1 for e in recent if e.get("outcome_label") == "safe_block"
+            )
             summary = (
                 f"Recent episodes={len(recent)}, allow={allow_n}, block={block_n}, "
                 f"risky_allow={risky_allow}, safe_block={safe_block}"
@@ -288,7 +344,7 @@ class AgentPolicyGraph:
         block_threshold = float(state.get("block_threshold", 0.65))
         escalation_available = bool(state.get("escalation_available", False))
 
-        if not ANTHROPIC_AVAILABLE or settings.anthropic_api_key == "demo_key":
+        if not llm_gateway.is_available():
             if risk < allow_threshold:
                 decision = "ALLOW"
             elif risk >= block_threshold:
@@ -322,19 +378,24 @@ class AgentPolicyGraph:
             },
             "memory_summary": state.get("memory_summary", ""),
         }
-        system = (
-            "You are ArcWarden policy graph node. Return ONLY JSON: "
-            '{"decision":"ALLOW|BLOCK|ESCALATE","reason":"<=120 chars","confidence":0.0}.'
+        system = "You are ArcWarden policy graph node. Return ONLY JSON."
+
+        data, status = await llm_gateway.call_json_model(
+            system_prompt=system,
+            user_payload=payload,
+            max_tokens=180,
+            required_keys={"decision", "reason", "confidence"},
+            timeout=settings.decision_ai_timeout_s,
+            context_id=f"agent_graph_decision",
         )
-        async with asyncio.timeout(settings.decision_ai_timeout_s):
-            client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
-            msg = await client.messages.create(
-                model=settings.decision_ai_model,
-                max_tokens=180,
-                system=system,
-                messages=[{"role": "user", "content": json.dumps(payload)}],
-            )
-        data = json.loads(msg.content[0].text.strip())
+
+        if not data:
+            return {
+                "decision": "BLOCK",
+                "reason": f"Graph model fallback ({status})",
+                "llm_confidence": 0.6,
+            }
+
         return {
             "decision": str(data.get("decision", "BLOCK")).upper(),
             "reason": str(data.get("reason", "Graph model decision"))[:120],
@@ -349,7 +410,9 @@ class AgentPolicyGraph:
             decision = str(out.get("decision", "")).upper()
             if decision not in {"ALLOW", "BLOCK", "ESCALATE"}:
                 return None
-            if decision == "ESCALATE" and not bool(state.get("escalation_available", False)):
+            if decision == "ESCALATE" and not bool(
+                state.get("escalation_available", False)
+            ):
                 return None
             return {
                 "decision": decision,
@@ -383,6 +446,7 @@ Règles absolues :
 - Ne jamais retourner autre chose que le JSON demandé
 - Ne jamais inclure de markdown ou de texte en dehors du JSON"""
 
+
 class EscalationResult(BaseModel):
     escalation_result: str
     cap_amount_usdc: float = 0.0
@@ -392,10 +456,14 @@ class EscalationResult(BaseModel):
     claude_cost_usdc: float = 0.0
     arc_tx_log: str = ""
     fallback_used: bool = False
+    degraded_mode: bool = False
+    reason: str = ""
 
 
 class EscalationEngine:
-    def _rule_based_fallback(self, action: dict, agent_profile: dict) -> EscalationResult:
+    def _rule_based_fallback(
+        self, action: dict, agent_profile: dict
+    ) -> EscalationResult:
         """Rule-based fallback when Claude is unavailable or treasury empty."""
         amount = action.get("amount_usdc", 0)
         avg = agent_profile.get("avg_amount_usdc", 0.01) or 0.01
@@ -426,61 +494,82 @@ class EscalationEngine:
         agent_profile: dict,
         treasury_authorized: bool,
     ) -> EscalationResult:
+        from modules.treasury import TreasuryEmptyError, treasury
+
+        try:
+            current_mode = treasury.operating_mode
+        except TreasuryEmptyError:
+            current_mode = AgentMode.EMERGENCY
+
+        is_degraded = current_mode in (AgentMode.DEGRADED, AgentMode.EMERGENCY)
+
         if not treasury_authorized:
             logger.info("[ESCALATION] Treasury not authorized — rule-based fallback")
-            return self._rule_based_fallback(action, agent_profile)
+            result = self._rule_based_fallback(action, agent_profile)
+            if is_degraded:
+                result.degraded_mode = True
+                result.reason = "Treasury below threshold — Claude escalation skipped"
+            return result
 
-        if not ANTHROPIC_AVAILABLE or settings.anthropic_api_key == "demo_key":
+        if not llm_gateway.is_available():
             logger.info("[ESCALATION] Claude not available — rule-based fallback")
             result = self._rule_based_fallback(action, agent_profile)
             result.paid_by_arcwarden = True
             result.claude_cost_usdc = 0.0
+            if is_degraded:
+                result.degraded_mode = True
+                result.reason = "Claude unavailable and Treasury below threshold"
             return result
 
-        user_content = json.dumps({
-            "action": action,
-            "risk_score": risk_score,
-            "rules_triggered": rules_triggered,
-            "agent_history": {
-                "tx_count": agent_profile.get("tx_count", 0),
-                "avg_amount_usdc": agent_profile.get("avg_amount_usdc", 0.0),
-                "trust_score": agent_profile.get("trust_score", 0.5),
-                "total_blocked": agent_profile.get("total_blocked", 0),
+        user_content = json.dumps(
+            {
+                "action": action,
+                "risk_score": risk_score,
+                "rules_triggered": rules_triggered,
+                "agent_history": {
+                    "tx_count": agent_profile.get("tx_count", 0),
+                    "avg_amount_usdc": agent_profile.get("avg_amount_usdc", 0.0),
+                    "trust_score": agent_profile.get("trust_score", 0.5),
+                    "total_blocked": agent_profile.get("total_blocked", 0),
+                },
             },
-        }, indent=2)
+            indent=2,
+        )
 
-        logger.info(f"[ESCALATION] Calling Claude for agent={action.get('agent_id')} R={risk_score:.3f}")
+        logger.info(
+            f"[ESCALATION] Calling Claude for agent={action.get('agent_id')} R={risk_score:.3f}"
+        )
 
-        try:
-            async with asyncio.timeout(5.0):
-                client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
-                message = await client.messages.create(
-                    model="claude-sonnet-4-20250514",
-                    max_tokens=256,
-                    system=ESCALATION_PROMPT,
-                    messages=[{"role": "user", "content": user_content}],
-                )
-                raw = message.content[0].text.strip()
-                data = json.loads(raw)
-                logger.info(f"[ESCALATION] Claude → {data.get('decision')} (conf={data.get('confidence')})")
-                return EscalationResult(
-                    escalation_result=data.get("decision", "BLOCK"),
-                    cap_amount_usdc=float(data.get("cap_amount_usdc", 0.0)),
-                    analysis=data.get("analysis", "No analysis provided."),
-                    confidence=float(data.get("confidence", 0.75)),
-                    paid_by_arcwarden=True,
-                    claude_cost_usdc=settings.claude_cost_per_escalation,
-                )
-        except asyncio.TimeoutError:
-            logger.warning("[ESCALATION] Claude timeout (5s) — rule-based fallback")
+        data, status = await llm_gateway.call_json_model(
+            system_prompt=ESCALATION_PROMPT,
+            user_payload=user_content,
+            max_tokens=256,
+            required_keys={"decision", "analysis", "confidence"},
+            timeout=5.0,
+            context_id=f"escalation_agent_{action.get('agent_id')}",
+        )
+
+        if not data:
+            logger.warning(
+                f"[ESCALATION] Claude failed ({status}) — rule-based fallback"
+            )
             result = self._rule_based_fallback(action, agent_profile)
             result.paid_by_arcwarden = True
             return result
-        except Exception as e:
-            logger.error(f"[ESCALATION] Claude error: {e} — rule-based fallback")
-            result = self._rule_based_fallback(action, agent_profile)
-            result.paid_by_arcwarden = True
-            return result
+
+        logger.info(
+            f"[ESCALATION] Claude → {data.get('decision')} (conf={data.get('confidence')})"
+        )
+        return EscalationResult(
+            escalation_result=data.get("decision", "BLOCK"),
+            cap_amount_usdc=float(data.get("cap_amount_usdc", 0.0)),
+            analysis=data.get("analysis", "No analysis provided."),
+            confidence=float(data.get("confidence", 0.75)),
+            paid_by_arcwarden=True,
+            claude_cost_usdc=settings.claude_cost_per_escalation,
+            degraded_mode=is_degraded,
+            reason="Operating in DEGRADED mode" if is_degraded else "",
+        )
 
 
 # Instances

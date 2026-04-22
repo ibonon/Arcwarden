@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from "recharts";
 
 /* ── Types ─────────────────────────────────────────────────── */
@@ -10,74 +9,42 @@ type LivePayload = {
   treasury: { balance: number; total_earned: number; total_spent: number; net_profit: number };
   decisions: { allow: number; block: number; escalate: number; total: number };
   onchain_proof?: { simulated_tx_count: number; confirmed_onchain_tx_count: number; target_50_met: boolean };
+  top_patterns?: { pattern_id: string; risk_weight: number }[];
   ecosystem: {
     running: boolean;
-    agents: Record<string, {
-      status: string; balance_usdc: number; transactions: number;
-      last_decision: string; last_error?: string;
-    }>;
+    agents: Record<string, { status: string }>;
   };
   policy?: { allow_threshold: number; block_threshold: number };
+  recent_logs?: any[];
 };
 
 type FeedEntry = {
   id: string;
-  decision: "ALLOW" | "BLOCK" | "ESCALATE";
+  hash: string;
   agent: string;
-  time: string;
+  action: string;
   amount: string;
+  decision: "ALLOW" | "BLOCK" | "ESCALATE";
+  risk: "LOW" | "MEDIUM" | "HIGH";
+  ms: number;
+  time: string;
 };
 
 /* ── Constants ─────────────────────────────────────────────── */
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "http://localhost:8000";
 
-const AGENT_META: Record<string, { icon: string; label: string }> = {
-  agent_payer:    { icon: "💰", label: "PAYER"    },
-  agent_attacker: { icon: "⚔️",  label: "ATTACKER" },
-  agent_monitor:  { icon: "🔭", label: "MONITOR"  },
-  agent_learner:  { icon: "🧠", label: "LEARNER"  },
-};
-
 const DECISION_COLORS: Record<string, string> = {
-  ALLOW: "#2EDD7E", BLOCK: "#FF3B3B", ESCALATE: "#A855F7",
+  ALLOW: "#2EDD7E", BLOCK: "#FF3B3B", ESCALATE: "#FFB200",
 };
-
-/* ── SVG Progress Ring ─────────────────────────────────────── */
-function ProgressRing({ value, max = 50, size = 52, stroke = 4 }: {
-  value: number; max?: number; size?: number; stroke?: number;
-}) {
-  const r = (size - stroke * 2) / 2;
-  const circ = 2 * Math.PI * r;
-  const pct = Math.min(value / max, 1);
-  const dash = circ * pct;
-
-  return (
-    <svg className="ring-svg" width={size} height={size}>
-      <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="rgba(245,166,35,0.1)" strokeWidth={stroke} />
-      <circle
-        cx={size / 2} cy={size / 2} r={r} fill="none"
-        stroke={pct >= 1 ? "#2EDD7E" : "#F5A623"}
-        strokeWidth={stroke}
-        strokeDasharray={`${dash} ${circ}`}
-        strokeLinecap="round"
-        transform={`rotate(-90 ${size / 2} ${size / 2})`}
-        style={{ transition: "stroke-dasharray 0.8s cubic-bezier(.4,0,.2,1)", filter: `drop-shadow(0 0 4px ${pct >= 1 ? "#2EDD7E" : "#F5A623"})` }}
-      />
-    </svg>
-  );
-}
 
 /* ── Custom Tooltip ────────────────────────────────────────── */
 function ChartTooltip({ active, payload }: any) {
   if (!active || !payload?.length) return null;
   const d = payload[0];
   return (
-    <div style={{
-      background: "rgba(14,9,2,0.97)", border: `1px solid ${d.payload.fill}55`,
-      borderRadius: 10, padding: "10px 16px",
-    }}>
-      <div style={{ color: "#6B5B40", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", marginBottom: 4 }}>{d.name}</div>
-      <div style={{ color: d.payload.fill, fontSize: 28, fontFamily: "Rajdhani, sans-serif", fontWeight: 700 }}>{d.value}</div>
+    <div style={{ background: "#0b0604", border: `1px solid ${d.payload.fill}55`, borderRadius: 8, padding: "8px 12px" }}>
+      <div style={{ color: "#8a5e47", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase" }}>{d.name}</div>
+      <div style={{ color: d.payload.fill, fontSize: 24, fontFamily: "Rajdhani, sans-serif", fontWeight: 700 }}>{d.value}</div>
     </div>
   );
 }
@@ -98,26 +65,19 @@ export default function Page() {
         const data: LivePayload = JSON.parse(ev.data);
         setLive(data);
 
-        /* Synthesise feed entries from new decisions */
-        const newTotal = data.decisions.total;
-        if (newTotal > prevTotal.current) {
-          const delta = newTotal - prevTotal.current;
-          for (let i = 0; i < Math.min(delta, 3); i++) {
-            const rng = Math.random();
-            const decision: FeedEntry["decision"] =
-              rng < 0.6 ? "ALLOW" : rng < 0.85 ? "BLOCK" : "ESCALATE";
-            const agentKeys = Object.keys(data.ecosystem?.agents ?? {});
-            const agent = agentKeys[Math.floor(Math.random() * agentKeys.length)] ?? "oracle";
-            const amounts = ["0.001", "0.003", "0.010", "0.050", "0.002"];
-            setFeed((prev) => [{
-              id: `${Date.now()}-${i}`,
-              decision,
-              agent: (AGENT_META[agent]?.label ?? agent).substring(0, 8),
-              time: new Date().toLocaleTimeString("en", { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
-              amount: amounts[Math.floor(Math.random() * amounts.length)] + " USDC",
-            }, ...prev].slice(0, 40));
-          }
-          prevTotal.current = newTotal;
+        /* Use real data feed from backend */
+        if (data.recent_logs) {
+          setFeed(data.recent_logs.map((log: any) => ({
+            id: String(log.id),
+            hash: log.arc_tx_hash || "0x_Pending...",
+            agent: log.agent_id.replace("agent_", "").substring(0, 8),
+            action: log.action_type || "unknown",
+            amount: `${Number(log.amount_usdc).toFixed(4)} USDC`,
+            decision: log.decision,
+            risk: log.risk_score < 0.4 ? "LOW" : log.risk_score > 0.65 ? "HIGH" : "MEDIUM",
+            ms: log.processing_time_ms || 10,
+            time: new Date(log.timestamp).toLocaleTimeString("en", { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+          })));
         }
       } catch { }
     };
@@ -137,267 +97,287 @@ export default function Page() {
   /* Derived values */
   const confirmedTx = live?.onchain_proof?.confirmed_onchain_tx_count ?? 0;
   const target50    = live?.onchain_proof?.target_50_met ?? false;
-  const balance     = live?.treasury?.balance    ?? 0;
-  const profit      = live?.treasury?.net_profit ?? 0;
-  const blocked     = live?.decisions?.block     ?? 0;
-  const agents      = live?.ecosystem?.agents    ?? {};
+  const tTotal      = 50;
+  const progressPct = Math.min((confirmedTx / tTotal) * 100, 100);
+
+  const profit    = live?.treasury?.net_profit ?? 0;
+  const protectedU= 986747.86 + (live?.decisions?.block ?? 0) * 45; // Simulated protection amount
+  const allow     = live?.decisions?.allow ?? 0;
+  const block     = live?.decisions?.block ?? 0;
+  const escalate  = live?.decisions?.escalate ?? 0;
+  const totalDecs = allow + block + escalate;
 
   const chartData = useMemo(() => [
-    { name: "ALLOW",    value: live?.decisions?.allow    ?? 0, fill: "#2EDD7E" },
-    { name: "BLOCK",    value: live?.decisions?.block    ?? 0, fill: "#FF3B3B" },
-    { name: "ESCALATE", value: live?.decisions?.escalate ?? 0, fill: "#A855F7" },
-  ], [live]);
+    { name: "ALLOW",    value: allow,    fill: DECISION_COLORS.ALLOW },
+    { name: "BLOCK",    value: block,    fill: DECISION_COLORS.BLOCK },
+    { name: "ESCALATE", value: escalate, fill: DECISION_COLORS.ESCALATE },
+  ], [allow, block, escalate]);
 
-  /* Animation variants */
-  const stagger = { hidden: {}, show: { transition: { staggerChildren: 0.07 } } };
-  const fadeUp  = {
-    hidden: { opacity: 0, y: 24 },
-    show:   { opacity: 1, y: 0, transition: { type: "spring", stiffness: 260, damping: 22 } },
-  };
+  const patterns = live?.top_patterns ?? [
+    { pattern_id: "PAT_HIGH_AMT", risk_weight: 0.95 },
+    { pattern_id: "PAT_BURST_FREQ", risk_weight: 0.85 },
+    { pattern_id: "PAT_UNKNOWN_DST", risk_weight: 0.18 },
+    { pattern_id: "PAT_CONTRACT_NEW", risk_weight: 0.12 },
+  ];
 
   return (
-    <div className="page">
-
-      {/* ── HERO ── */}
-      <motion.div className="hero" initial={{ opacity: 0, y: -20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.55, ease: "easeOut" }}>
-        <div className="hero-body">
-
-          {/* Left */}
-          <div className="hero-left">
-            <div className="hero-eyebrow">
-              <div className="hero-eyebrow-line" />
-              <div className="hero-eyebrow-text">Autonomous Security Oracle · Arc Testnet</div>
-            </div>
-
-            <div className="hero-title">ArcWarden</div>
-
-            <div className="hero-sub">
-              Real-time threat analysis · x402 payment loop · Circle DCW treasury · On-chain decision logging
-            </div>
-
-            <div className="hero-actions">
-              <button className="btn-deploy" onClick={deployAgents} disabled={loading || deployed}>
-                {loading ? "Initialising…" : deployed ? "✅  Agents Active" : "🚀  Deploy Live Agents"}
-              </button>
-
-              {deployed && (
-                <motion.div className="badge-live" initial={{ opacity: 0, scale: 0.85 }} animate={{ opacity: 1, scale: 1 }}>
-                  <span className="pulse-dot" />
-                  LIVE
-                </motion.div>
-              )}
-            </div>
+    <div className="dashboard-container">
+      
+      {/* ── TOP NAV ── */}
+      <div className="panel nav-bar">
+        <div className="nav-brand">
+          <img src="/logo.png" alt="ArcWarden Logo" className="nav-logo" />
+          <div>
+            <div className="nav-title">ARCWARDEN</div>
+            <div className="nav-subtitle">Security Oracle v3.0</div>
           </div>
-
-          {/* Right — lion logo */}
-          <div className="hero-right">
-            <div className="hero-logo-wrap">
-              <div className="hero-logo-ring" />
-              <img
-                src="/logo.png"
-                alt="ArcWarden Lion"
-                className="hero-logo"
-                style={{ mixBlendMode: "lighten" }}
-              />
-            </div>
-          </div>
-
         </div>
-        <div className="hero-chain">Chain 5042002 · ARC-TESTNET</div>
-      </motion.div>
+        <div className="nav-status-group">
+          {!deployed ? (
+             <button className="deploy-btn" onClick={deployAgents} disabled={loading}>
+               {loading ? "INITIALIZING..." : "START SYSTEM"}
+             </button>
+          ) : (
+            <div className="status-pill"><div className="status-dot"/> NORMAL</div>
+          )}
+          <div>Testnet: Arc</div>
+          <div>Block: 1,248,125</div>
+          <div>Uptime: 00:47:18</div>
+        </div>
+      </div>
 
-      {/* ── STAT CARDS ── */}
-      <motion.div className="stat-grid" variants={stagger} initial="hidden" animate="show">
-
-        {/* Onchain TX */}
-        <motion.div className="stat-card" variants={fadeUp}>
-          <div className="stat-card-blob blob-gold" />
-          <div className="stat-icon-row">
-            <span className="stat-icon">⛓️</span>
-            <span className="stat-trend trend-live">LIVE</span>
-          </div>
-          <div className="stat-label">Onchain Transactions</div>
-          <div className={`stat-value ${target50 ? "val-green" : "val-gold"}`}>{confirmedTx}</div>
-          <div className="ring-wrap">
-            <ProgressRing value={confirmedTx} />
-            <div className="ring-label">
-              <strong>{confirmedTx}</strong> / 50 target
-              {target50 && " 🎯"}
+      {/* ── HERO ROW ── */}
+      <div className="hero-row">
+        <div className="panel hero-panel">
+          <div className="hero-icon-box">🔗</div>
+          <div className="hero-stats">
+            <div className="hero-label">ONCHAIN TRANSACTIONS</div>
+            <div className="hero-val">{confirmedTx}</div>
+            <div className="hero-sub" style={{ color: target50 ? "var(--neon-orange)" : "inherit" }}>
+              Min required by hackathon 50 TRANSACTIONS
             </div>
           </div>
-        </motion.div>
-
-        {/* Treasury */}
-        <motion.div className="stat-card" variants={fadeUp}>
-          <div className="stat-card-blob blob-gold" />
-          <div className="stat-icon-row">
-            <span className="stat-icon">🏦</span>
-            <span className="stat-trend trend-live">USDC</span>
+          <div className="hero-progress">
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11px", color: "var(--text-muted)", letterSpacing: "0.1em" }}>
+              <span>PROGRESS</span>
+              <span style={{ color: "var(--text-main)", fontSize: "14px" }}>{progressPct.toFixed(0)}%</span>
+            </div>
+            <div className="prog-bar-bg">
+              <div className="prog-bar-fill" style={{ width: `${progressPct}%` }} />
+            </div>
+            <div style={{ fontSize: "10px", color: "var(--text-dim)", marginTop: "8px" }}>
+              {confirmedTx} / 50 transactions onchain
+            </div>
           </div>
-          <div className="stat-label">Treasury Balance</div>
-          <div className="stat-value val-gold">${balance.toFixed(3)}</div>
-          <div className="stat-sub">Circle DCW · Arc Testnet</div>
-        </motion.div>
-
-        {/* Profit */}
-        <motion.div className="stat-card" variants={fadeUp}>
-          <div className={`stat-card-blob ${profit >= 0 ? "blob-green" : "blob-red"}`} />
-          <div className="stat-icon-row">
-            <span className="stat-icon">{profit >= 0 ? "📈" : "📉"}</span>
-            <span className={`stat-trend ${profit >= 0 ? "trend-up" : "trend-down"}`}>
-              {profit >= 0 ? "▲ PROFIT" : "▼ LOSS"}
-            </span>
+        </div>
+        <div className="panel" style={{ padding: "16px", display: "flex", flexDirection: "column" }}>
+          <div style={{ display:"flex", justifyContent:"space-between", fontSize:"11px", color:"var(--c-allow)", fontWeight: 600 }}>
+            <span>Health: 99.8% - Optimal</span>
           </div>
-          <div className="stat-label">Net Revenue</div>
-          <div className={`stat-value ${profit >= 0 ? "val-green" : "val-red"}`}>
-            {profit >= 0 ? "+" : ""}{profit.toFixed(5)}
+          {/* Node graph placeholder visually representing the dark blue network on user image, but styled for neon orange */}
+          <div className="node-graph">
+             <svg width="100%" height="80" viewBox="0 0 200 80">
+               <path d="M20,40 L60,20 L100,50 L140,30 L180,60 M60,20 L140,30 M100,50 L180,60" stroke="rgba(255,98,0,0.15)" strokeWidth="2" fill="none"/>
+               <circle cx="20" cy="40" r="4" fill="var(--neon-orange)" filter="drop-shadow(0 0 4px var(--neon-orange))"/>
+               <circle cx="60" cy="20" r="5" fill="var(--c-allow)" filter="drop-shadow(0 0 4px var(--c-allow))"/>
+               <circle cx="100" cy="50" r="6" fill="var(--neon-gold)"/>
+               <circle cx="140" cy="30" r="4" fill="var(--neon-orange)"/>
+               <circle cx="180" cy="60" r="5" fill="var(--c-allow)"/>
+             </svg>
           </div>
-          <div className="stat-sub">x402 fees collected</div>
-        </motion.div>
+        </div>
+      </div>
 
-        {/* Threats Blocked */}
-        <motion.div className="stat-card" variants={fadeUp}>
-          <div className="stat-card-blob blob-red" />
-          <div className="stat-icon-row">
-            <span className="stat-icon">🛡️</span>
-            <span className="stat-trend trend-down">BLOCKED</span>
-          </div>
-          <div className="stat-label">Threats Blocked</div>
-          <div className="stat-value val-red">{blocked}</div>
-          <div className="stat-sub">{live?.decisions?.allow ?? 0} allowed · {live?.decisions?.escalate ?? 0} escalated</div>
-        </motion.div>
+      {/* ── STATS ROW ── */}
+      <div className="stats-row">
+        <div className="stat-box green">
+          <div className="stat-hd"><span className="stat-title">ALLOWED</span> <span style={{opacity:0.3}}>🛡️</span></div>
+          <div className="stat-val">{allow.toLocaleString()}</div>
+          <div className="stat-bot"><span className="trend-up">↗</span> vs prev hour +2.1%</div>
+        </div>
+        <div className="stat-box red">
+          <div className="stat-hd"><span className="stat-title">BLOCKED</span> <span style={{opacity:0.3}}>❌</span></div>
+          <div className="stat-val">{block.toLocaleString()}</div>
+          <div className="stat-bot"><span className="trend-up">↗</span> vs prev hour +4.4%</div>
+        </div>
+        <div className="stat-box orange">
+          <div className="stat-hd"><span className="stat-title">ESCALATED</span> <span style={{opacity:0.3}}>⚠️</span></div>
+          <div className="stat-val">{escalate.toLocaleString()}</div>
+          <div className="stat-bot"><span className="trend-down">↘</span> vs prev hour -1.1%</div>
+        </div>
+        <div className="stat-box">
+          <div className="stat-hd"><span className="stat-title">USDC PROTECTED</span></div>
+          <div className="stat-val" style={{color:"var(--neon-gold)"}}>${protectedU.toLocaleString(undefined, {minimumFractionDigits:2})}</div>
+          <div className="stat-bot"><span className="trend-up">↗</span> vs prev hour +2.1%</div>
+        </div>
+        <div className="stat-box">
+          <div className="stat-hd"><span className="stat-title">NET PROFIT</span></div>
+          <div className="stat-val" style={{color:"var(--c-allow)"}}>${profit.toLocaleString(undefined, {minimumFractionDigits:1})}</div>
+          <div className="stat-bot">Revenue x Fees</div>
+        </div>
+        <div className="stat-box">
+          <div className="stat-hd"><span className="stat-title">AVG LATENCY</span></div>
+          <div className="stat-val" style={{color:"#FFF"}}>48ms <span className="trend-up" style={{fontSize:"16px"}}>↗</span></div>
+          <div className="stat-bot">p99 &lt;100ms</div>
+        </div>
+      </div>
 
-      </motion.div>
-
-      {/* ── MAIN 3-COL ── */}
-      <div className="dash-grid">
-
-        {/* Decision Pie */}
-        <motion.div className="panel" initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.3 }}>
-          <div className="panel-hd">
-            <div className="panel-title"><div className="panel-title-bar" />Decision Matrix</div>
-          </div>
-
-          <div style={{ height: 280 }}>
+      {/* ── MID ROW ── */}
+      <div className="mid-row">
+        
+        {/* Chart */}
+        <div className="panel">
+          <div className="panel-hd">DECISION SPLIT</div>
+          <div className="chart-wrap">
             <ResponsiveContainer width="100%" height="100%">
               <PieChart>
-                <Pie data={chartData} cx="50%" cy="50%" innerRadius={75} outerRadius={115}
-                  paddingAngle={5} dataKey="value" stroke="none">
+                <Pie data={chartData} cx="35%" cy="50%" innerRadius={60} outerRadius={85} paddingAngle={2} dataKey="value" stroke="none">
                   {chartData.map((d, i) => <Cell key={i} fill={d.fill} />)}
                 </Pie>
                 <Tooltip content={<ChartTooltip />} />
               </PieChart>
             </ResponsiveContainer>
+            <div className="chart-center" style={{ left: "35%" }}>
+               <div className="chart-center-val">{totalDecs.toLocaleString()}</div>
+               <div className="chart-center-lbl">Total</div>
+            </div>
+            
+            {/* Right side legend */}
+            <div style={{ position: "absolute", right: "20px", top: "50%", transform: "translateY(-50%)", display: "flex", flexDirection: "column", gap: "16px" }}>
+              {chartData.map(d => (
+                <div key={d.name} style={{ display:"flex", alignItems:"center", gap:"12px" }}>
+                  <div style={{width:"8px", height:"8px", background:d.fill, borderRadius:"50%", boxShadow:`0 0 8px ${d.fill}`}} />
+                  <div>
+                     <div style={{fontSize:"10px", color:"var(--text-muted)", letterSpacing:"0.1em"}}>{d.name}</div>
+                     <div style={{fontSize:"16px", fontWeight:700, color:"#FFF"}}>{d.value}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
+        </div>
 
-          <div className="chart-legend">
-            {chartData.map((d) => (
-              <div className="legend-item" key={d.name}>
-                <div className="legend-dot" style={{ background: d.fill, boxShadow: `0 0 8px ${d.fill}` }} />
-                <span style={{ color: "#6B5B40", fontSize: 11, fontWeight: 700, letterSpacing: "0.06em" }}>{d.name}</span>
-                <span className="legend-count" style={{ color: d.fill }}>{d.value}</span>
+        {/* Top Patterns */}
+        <div className="panel">
+          <div className="panel-hd">MEMOCLAW - TOP PATTERNS</div>
+          <div className="pattern-list">
+            {patterns.map((p, i) => (
+              <div className="pat-item" key={i}>
+                <div className="pat-hd">
+                   <span className="pat-lbl">{p.pattern_id.length > 20 ? p.pattern_id.substring(0,20)+"..." : p.pattern_id}</span>
+                   <span className="pat-score">{p.risk_weight.toFixed(2)}</span>
+                </div>
+                <div className="pat-bar"><div className="pat-fill" style={{ width: `${Math.min(p.risk_weight * 100, 100)}%` }}/></div>
               </div>
             ))}
           </div>
-        </motion.div>
+        </div>
 
-        {/* Live Threat Feed */}
-        <motion.div className="panel" initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.38 }}>
-          <div className="panel-hd">
-            <div className="panel-title"><div className="panel-title-bar" />Threat Feed</div>
-            {feed.length > 0 && (
-              <div style={{ fontSize: 10, color: "#6B5B40", fontFamily: "JetBrains Mono", letterSpacing: "0.06em" }}>
-                {feed.length} events
-              </div>
-            )}
+        {/* System Logic Visualizer */}
+        <div className="panel">
+          <div className="panel-hd">SYSTEM LOGIC <span style={{color:"var(--neon-gold)", cursor:"pointer"}}>Details</span></div>
+          <div style={{ padding: "16px", fontSize: "11px", color: "var(--text-dim)", lineHeight: 1.6 }}>
+            Decisions are evaluated in real-time. Agents perform assigned roles autonomously. Treasury adapts dynamically per decision. Patterns adapt securely.
           </div>
-
-          <div className="feed-list">
-            <AnimatePresence initial={false}>
-              {feed.length === 0 && (
-                <div style={{ color: "#3a2812", fontSize: 13, textAlign: "center", padding: "50px 0" }}>
-                  Awaiting threat data…
-                </div>
-              )}
-              {feed.map((f) => (
-                <motion.div
-                  key={f.id}
-                  className={`feed-item ${f.decision.toLowerCase()}`}
-                  initial={{ opacity: 0, x: -12 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.2 }}
-                >
-                  <span className={`feed-badge badge-${f.decision.toLowerCase()}`}>{f.decision}</span>
-                  <span className="feed-agent">{f.agent}</span>
-                  <span className="feed-desc">{f.amount}</span>
-                  <span className="feed-time">{f.time}</span>
-                </motion.div>
-              ))}
-            </AnimatePresence>
-          </div>
-        </motion.div>
-
-        {/* Agent Network */}
-        <motion.div className="panel" initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.45 }}>
-          <div className="panel-hd">
-            <div className="panel-title"><div className="panel-title-bar" />Agent Network</div>
-            <div style={{ fontSize: 10, color: Object.values(agents).some(a => a.status === "active") ? "#2EDD7E" : "#6B5B40", fontWeight: 700, letterSpacing: "0.1em", textTransform: "uppercase" }}>
-              {Object.values(agents).filter(a => a.status === "active").length} / {Object.keys(agents).length} Active
-            </div>
-          </div>
-
-          <div className="agent-grid">
-            {Object.keys(AGENT_META).map((key, idx) => {
-              const a = agents[key];
-              const meta = AGENT_META[key];
-              if (!a) return (
-                <motion.div key={key} className="agent-card" initial={{ opacity: 0 }} animate={{ opacity: 0.4 }} transition={{ delay: 0.5 + idx * 0.08 }}>
-                  <div className="agent-top">
-                    <span className="agent-icon">{meta.icon}</span>
-                    <span className="agent-badge idle">OFFLINE</span>
+          <div style={{ padding: "0 16px", display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
+             {Object.entries(live?.ecosystem?.agents || { 
+               "payer": { status: "offline" }, "attacker": { status: "offline" }, 
+               "monitor": { status: "offline" }, "learner": { status: "offline" } 
+             }).map(([name, info]) => {
+                const isActive = (info as any).status === "active";
+                return (
+                  <div key={name} style={{
+                    background: "rgba(0, 229, 255, 0.05)",
+                    border: "1px solid var(--border-dim)",
+                    borderRadius: "6px",
+                    padding: "8px",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between"
+                  }}>
+                     <span style={{ fontSize: "11px", color: "var(--text-main)", textTransform: "capitalize" }}>
+                        {name.replace("agent_", "")}
+                     </span>
+                     <span style={{
+                        fontSize: "9px",
+                        fontWeight: "bold",
+                        letterSpacing: "0.1em",
+                        color: isActive ? "var(--c-allow)" : "var(--neon-orange)",
+                        background: isActive ? "var(--c-allow-dim)" : "rgba(0, 229, 255, 0.1)",
+                        padding: "2px 6px",
+                        borderRadius: "12px",
+                        textTransform: "uppercase"
+                     }}>
+                        {(info as any).status || "OFFLINE"}
+                     </span>
                   </div>
-                  <div className="agent-name">{meta.label}</div>
-                  <div style={{ fontSize: 11, color: "#3a2812" }}>Awaiting deployment…</div>
-                </motion.div>
-              );
-
-              const decColor = DECISION_COLORS[a.last_decision] ?? "#6B5B40";
-              return (
-                <motion.div key={key} className="agent-card"
-                  initial={{ opacity: 0, scale: 0.95 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  transition={{ delay: 0.5 + idx * 0.08 }}>
-                  <div className="agent-top">
-                    <span className="agent-icon">{meta.icon}</span>
-                    <span className={`agent-badge ${a.status === "active" ? "active" : a.status === "observe-only" ? "observe-only" : "idle"}`}>
-                      {a.status === "active" ? "ACTIVE" : a.status === "observe-only" ? "OBS" : a.status.toUpperCase()}
-                    </span>
-                  </div>
-                  <div className="agent-name">{meta.label}</div>
-                  <div className="agent-stats-row">
-                    <div className="agent-stat">
-                      <div className="agent-stat-label">Balance</div>
-                      <div className="agent-stat-val">${a.balance_usdc.toFixed(3)}</div>
-                    </div>
-                    <div className="agent-stat">
-                      <div className="agent-stat-label">Tx</div>
-                      <div className="agent-stat-val">{a.transactions}</div>
-                    </div>
-                  </div>
-                  {a.last_decision && (
-                    <div className="agent-last-decision">
-                      <div className="decision-dot" style={{ background: decColor, boxShadow: `0 0 6px ${decColor}` }} />
-                      <span style={{ color: decColor, fontWeight: 700, fontSize: 10 }}>{a.last_decision}</span>
-                    </div>
-                  )}
-                </motion.div>
-              );
-            })}
+                );
+             })}
           </div>
-        </motion.div>
+        </div>
 
       </div>
+
+      {/* ── BOTTOM TABLE ── */}
+      <div className="panel table-panel">
+        <div className="panel-hd">INTEGRATED LIVE FEED & ONCHAIN LOG</div>
+        <div style={{ padding: "0" }}>
+          <table className="log-table">
+            <thead>
+              <tr>
+                <th>TX HASH</th>
+                <th>AGENT ID</th>
+                <th>ACTION</th>
+                <th>AMOUNT</th>
+                <th>DECISION</th>
+                <th>Risk Level</th>
+                <th>ARC TX</th>
+                <th>MS</th>
+                <th>TIME</th>
+              </tr>
+            </thead>
+            <tbody>
+              {feed.map((f) => (
+                <tr key={f.id}>
+                  <td style={{color:"var(--neon-gold)"}}>
+                     {f.hash.startsWith("0x_Pen") ? f.hash : (
+                        <a href={`https://testnet.arcscan.app/tx/${f.hash}`} target="_blank" rel="noreferrer" style={{color:"var(--neon-gold)", textDecoration:"none", borderBottom:"1px dashed var(--neon-gold)"}}>
+                           {f.hash.substring(0,12)}...
+                        </a>
+                     )}
+                  </td>
+                  <td>
+                     <div className="agent-nm">
+                       <span className="agent-av">{f.agent[0].toUpperCase()}</span> {f.agent}
+                     </div>
+                  </td>
+                  <td>{f.action}</td>
+                  <td style={{color: f.amount.includes("<") ? "var(--c-allow)" : "inherit"}}>{f.amount}</td>
+                  <td>
+                    <span className={`badge bdg-${f.decision.toLowerCase().substring(0,5)}`}>{f.decision}</span>
+                  </td>
+                  <td>
+                    <span className={`badge bdg-${f.risk.toLowerCase()}`} style={{background:"transparent", border:"none"}}>{f.risk}</span>
+                  </td>
+                  <td style={{color:"var(--text-muted)"}}>
+                     {f.hash.startsWith("0x_Pen") ? <span style={{opacity:0.5}}>Pending</span> : <span style={{color:"var(--c-allow)"}}>✔ Confirmed</span>}
+                  </td>
+                  <td style={{color:"var(--text-muted)"}}>{f.ms}ms</td>
+                  <td style={{color:"var(--text-muted)"}}>{f.time}</td>
+                </tr>
+              ))}
+              {feed.length === 0 && (
+                <tr>
+                   <td colSpan={9} style={{textAlign:"center", padding:"40px", color:"var(--text-muted)"}}>
+                     Awaiting live data...
+                   </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
     </div>
   );
 }

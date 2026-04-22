@@ -71,6 +71,11 @@ class ArcWardenAgent:
         self.cycle: int = 0
         self.running: bool = False
         self._task: asyncio.Task | None = None
+        self._critique_pending: bool = False
+
+    def request_critique(self):
+        """Trigger an immediate self_critique on the next agent cycle."""
+        self._critique_pending = True
 
     @property
     def mode(self) -> AgentMode:
@@ -111,7 +116,8 @@ class ArcWardenAgent:
                 if self.cycle % 600 == 0 and self.cycle > 0:
                     await memory.consolidate_patterns()
 
-                if self.cycle % 1200 == 0 and self.cycle > 0:
+                if (self.cycle % 1200 == 0 and self.cycle > 0) or self._critique_pending:
+                    self._critique_pending = False
                     await policy_brain.self_critique()
 
                 if self.cycle % 100 == 0:

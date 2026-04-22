@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     monitor_wallet_address: str = Field(default="", env="MONITOR_WALLET_ADDRESS")
     learner_wallet_id: str = Field(default="demo_learner_wallet_id", env="LEARNER_WALLET_ID")
     learner_wallet_address: str = Field(default="", env="LEARNER_WALLET_ADDRESS")
+    grayzone_wallet_id: str = Field(default="demo_grayzone_wallet_id", env="GRAYZONE_WALLET_ID")
+    grayzone_wallet_address: str = Field(default="", env="GRAYZONE_WALLET_ADDRESS")
 
     # ─── Arc Testnet ──────────────────────────────────────────────────────────
     arc_rpc_url: str = Field(
