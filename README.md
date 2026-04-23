@@ -88,19 +88,21 @@ across the ecosystem. No human is in the loop.
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
-### 1. L'Agent Oracle (Le cœur)
-C'est le cerveau de la détection. Il utilise un moteur de risque hybride :
-- **Apprentissage Statistique On-chain** : Même sans clé API LLM, ArcWarden apprend des patterns d'attaques en analysant les données du Smart Contract `ThreatRegistry` et sa base de données locale `MemoClaw`. Il ajuste ses seuils de sécurité de manière autonome.
-- **Analyse IA (Optionnelle)** : Si une clé `ANTHROPIC_API_KEY` est fournie, ArcWarden peut escalader les cas ambigus vers Claude 3.5 Sonnet pour une analyse contextuelle profonde.
+### 1. The Oracle Agent (The Core)
+The detection brain. It uses a hybrid risk engine:
+- **On-chain Statistical Learning**: Even without an LLM API key, ArcWarden learns attack patterns by analyzing data from the `ThreatRegistry` Smart Contract and its local `MemoClaw` database. It autonomously adjusts its security thresholds.
+- **AI Analysis (Optional)**: If an `ANTHROPIC_API_KEY` is provided, ArcWarden can escalate ambiguous cases to Claude 3.5 Sonnet for deep contextual analysis.
 
-### 2. Le Smart Contract ThreatRegistry (Vyper 0.4.3)
-Nous avons codé un registre immuable en Vyper 0.4.3 déployé sur Arc L1. Ce contrat sert de source de vérité pour tout l'écosystème :
-- **Bonded Security** : Inclut un fonds de garantie (`guaranty_fund`) prouvant la solvabilité de l'Oracle.
-- **Immuabilité** : Chaque attaque bloquée est gravée dans la blockchain.
-- **Partage de données** : Permet à d'autres agents de vérifier la réputation d'un service ou d'un pattern sans passer par une base de données centralisée.
+### 2. The ThreatRegistry Smart Contract (Vyper 0.4.3)
+We have coded an immutable registry in Vyper 0.4.3 deployed on Arc L1. This contract serves as the source of truth for the entire ecosystem:
+- **Contract Address**: [`0x9566aDB7719008d4571CFd9E21f8DDb4d3024D93`](https://testnet.arcscan.app/address/0x9566aDB7719008d4571CFd9E21f8DDb4d3024D93)
+- **Bonded Security**: Includes a `guaranty_fund` proving the Oracle's solvency (Skin in the game). *New in v3.0: Fund reloaded to $5.00 USDC.*
+- **Immutability**: Every blocked attack is engraved on the blockchain with its pattern, the involved agent, and the protected amount.
+- **Enhanced Stats**: The contract now tracks total attacks, total protected value, and the current guaranty fund balance.
+- **Collective Intelligence**: Allows any Oracle to sync with threats detected by its peers in a decentralized manner.
 
-### 3. Les Agents de Simulation (L'écosystème)
-Cinq agents autonomes (Payer, Attacker, Monitor, Learner, GrayZone) possèdent chacun un portefeuille Circle DCW réel. Ils interagissent avec l'Oracle pour démontrer ses capacités de détection en temps réel.
+### 3. Simulation Agents (The Ecosystem)
+Five autonomous agents (Payer, Attacker, Monitor, Learner, GrayZone) each possess a real Circle DCW wallet. They interact with the Oracle to demonstrate its detection capabilities in real-time.
 
 ---
 
@@ -342,7 +344,9 @@ arcwarden/
 | **6. Degraded mode** | 30s | Drain treasury → EMERGENCY mode · decisions without Claude · recharge → NORMAL |
 | **7. Final P&L** | 30s | Revenue +$0.093 · Expenses -$0.004 · Profit +$0.089 · 389 onchain proofs |
 
-**Verifiable onchain:** `https://testnet.arcscan.app/address/0x2AB9cBBC5bC4b819C48a10F76a7B1B325c5A484f`
+**Verifiable onchain:** 
+- Oracle Signer: [`0x2AB9cBBC5bC4b819C48a10F76a7B1B325c5A484f`](https://testnet.arcscan.app/address/0x2AB9cBBC5bC4b819C48a10F76a7B1B325c5A484f)
+- ThreatRegistry Contract: [`0x6834D54AC32143732a500861e195F0531f691852`](https://testnet.arcscan.app/address/0x6834D54AC32143732a500861e195F0531f691852)
 
 ---
 

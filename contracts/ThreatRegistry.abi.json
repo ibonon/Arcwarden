@@ -78,6 +78,40 @@
     "type": "event"
   },
   {
+    "name": "FundDeposited",
+    "inputs": [
+      {
+        "name": "amount6",
+        "type": "uint256",
+        "indexed": false
+      },
+      {
+        "name": "new_total6",
+        "type": "uint256",
+        "indexed": false
+      }
+    ],
+    "anonymous": false,
+    "type": "event"
+  },
+  {
+    "name": "FundWithdrawn",
+    "inputs": [
+      {
+        "name": "amount6",
+        "type": "uint256",
+        "indexed": false
+      },
+      {
+        "name": "new_total6",
+        "type": "uint256",
+        "indexed": false
+      }
+    ],
+    "anonymous": false,
+    "type": "event"
+  },
+  {
     "stateMutability": "nonpayable",
     "type": "function",
     "name": "recordAttack",
@@ -187,8 +221,31 @@
       {
         "name": "",
         "type": "uint256"
+      },
+      {
+        "name": "",
+        "type": "uint256"
       }
     ]
+  },
+  {
+    "stateMutability": "payable",
+    "type": "function",
+    "name": "depositGuaranty",
+    "inputs": [],
+    "outputs": []
+  },
+  {
+    "stateMutability": "nonpayable",
+    "type": "function",
+    "name": "withdrawGuaranty",
+    "inputs": [
+      {
+        "name": "amount6",
+        "type": "uint256"
+      }
+    ],
+    "outputs": []
   },
   {
     "stateMutability": "view",
@@ -298,6 +355,18 @@
     "stateMutability": "view",
     "type": "function",
     "name": "total_usdc_protected6",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256"
+      }
+    ]
+  },
+  {
+    "stateMutability": "view",
+    "type": "function",
+    "name": "guaranty_fund6",
     "inputs": [],
     "outputs": [
       {

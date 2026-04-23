@@ -47,7 +47,17 @@ class ActionInput(BaseModel):
     payment_tx_hash: Optional[str] = None
 
     VALID_ACTION_TYPES: ClassVar[frozenset] = frozenset(
-        {"transfer", "api_call", "contract_interaction", "swap", "data_access"}
+        {
+            "transfer",
+            "api_call",
+            "contract_interaction",
+            "swap",
+            "data_access",
+            "micro_payment",
+            "subscription",
+            "governance",
+            "identity",
+        }
     )
 
     @field_validator("agent_id")
@@ -72,15 +82,8 @@ class ActionInput(BaseModel):
     @field_validator("action_type")
     @classmethod
     def validate_action_type(cls, v: str) -> str:
-        allowed = {
-            "transfer",
-            "api_call",
-            "contract_interaction",
-            "swap",
-            "data_access",
-        }
-        if v not in allowed:
-            raise ValueError(f"action_type must be one of {allowed}")
+        if v not in cls.VALID_ACTION_TYPES:
+            raise ValueError(f"action_type must be one of {cls.VALID_ACTION_TYPES}")
         return v
 
     @field_validator("destination")

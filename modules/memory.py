@@ -262,6 +262,17 @@ class MemoClaw:
                 rows = await cursor.fetchall()
         self._pattern_cache = {row["pattern_id"]: row["risk_weight"] for row in rows}
 
+    async def log_attack(self, pattern_id: str, agent_id: str, amount: float):
+        """Record a blocked attack in the attacks table."""
+        async with self._lock:
+            await self._db.execute(
+                """INSERT INTO attacks (pattern_id, agent_id, amount_attempted_usdc, amount_saved_usdc)
+                   VALUES (?, ?, ?, ?)""",
+                (pattern_id, agent_id, amount, amount),
+            )
+            await self._db.commit()
+        logger.info(f"[MEMOCLAW] 🛡️ Attack logged: pattern={pattern_id} agent={agent_id} saved=${amount:.2f}")
+
     # ────────────────────────────────────────────────────────────────────────────
     # Decision Logging
     # ────────────────────────────────────────────────────────────────────────────

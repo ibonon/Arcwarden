@@ -20,6 +20,7 @@ from typing import Optional
 
 from loguru import logger
 
+from clients.nonce_manager import nonce_lock
 from config import settings
 
 # ABI is generated at deployment time by scripts/deploy_contract.py
@@ -50,7 +51,6 @@ class ThreatRegistryClient:
     def __init__(self) -> None:
         self._contract = None
         self._w3 = None
-        self._nonce_lock = asyncio.Lock()
         self._abi: Optional[list] = None
         self._enabled = False
         self._session_records = 0  # attacks recorded this session
@@ -83,7 +83,7 @@ class ThreatRegistryClient:
                 )
                 return False
 
-            self._abi = json.loads(ABI_PATH.read_text(encoding="utf-8"))
+            self._abi = json.loads(ABI_PATH.read_text(encoding="utf-8-sig"))
 
             # Connect to Arc RPC
             self._w3 = Web3(Web3.HTTPProvider(settings.arc_rpc_url))
@@ -102,9 +102,11 @@ class ThreatRegistryClient:
 
             # Sanity check: call getStats() (read-only, no gas)
             loop = asyncio.get_running_loop()
-            total, usdc6 = await loop.run_in_executor(
+            stats = await loop.run_in_executor(
                 None, lambda: self._contract.functions.getStats().call()
             )
+            total = stats[0]
+            usdc6 = stats[1]
 
             # Verify we are the owner (can we write?)
             owner = await loop.run_in_executor(
@@ -214,7 +216,7 @@ class ThreatRegistryClient:
             agent_addr = Web3.to_checksum_address(agent_addr)
 
         try:
-            async with self._nonce_lock:
+            async with nonce_lock:
                 loop = asyncio.get_running_loop()
 
                 nonce = await loop.run_in_executor(
@@ -226,6 +228,8 @@ class ThreatRegistryClient:
                 gas_price = await loop.run_in_executor(
                     None, lambda: self._w3.eth.gas_price
                 )
+                # Bump gas price by 15% to ensure testnet priority
+                gas_price_bumped = int(gas_price * 1.15)
 
                 # Build the contract call transaction
                 tx = self._contract.functions.recordAttack(
@@ -239,8 +243,8 @@ class ThreatRegistryClient:
                         "chainId": settings.arc_chain_id,
                         "from": settings.arc_signer_address,
                         "nonce": nonce,
-                        "gas": 400_000,  # Increased from 250k to 400k for Vyper 0.4.3 overhead
-                        "gasPrice": int(gas_price),
+                        "gas": 450_000,  # Increased from 400k for safety
+                        "gasPrice": gas_price_bumped,
                     }
                 )
 
@@ -253,13 +257,27 @@ class ThreatRegistryClient:
                 )
                 tx_hash = self._w3.to_hex(raw_hash)
 
-            self._session_records += 1
-            logger.success(
-                f"[THREAT_REGISTRY] ⛓ Attack recorded onchain | "
-                f"agent={agent_id} layer={layer_clamped} R={risk_score:.3f} "
-                f"${amount_usdc:.4f} USDC | "
-                f"{settings.arc_explorer_url}/tx/{tx_hash}"
+            # ── Wait for receipt outside the nonce_lock ──
+            # This allows other transactions to proceed while we wait for confirmation.
+            receipt = await loop.run_in_executor(
+                None,
+                lambda: self._w3.eth.wait_for_transaction_receipt(tx_hash, timeout=60)
             )
+
+            if receipt.status == 1:
+                logger.success(
+                    f"[THREAT_REGISTRY] ⛓ Attack RECORDED onchain | "
+                    f"agent={agent_id} layer={layer_clamped} R={risk_score:.3f} "
+                    f"${amount_usdc:.4f} USDC | "
+                    f"{settings.arc_explorer_url}/tx/{tx_hash}"
+                )
+            else:
+                logger.warning(
+                    f"[THREAT_REGISTRY] ⛓ Attack transaction REVERTED | "
+                    f"agent={agent_id} tx={tx_hash}"
+                )
+
+            self._session_records += 1
             return tx_hash
 
         except Exception as exc:
@@ -287,25 +305,31 @@ class ThreatRegistryClient:
         }
 
         if not self.is_enabled:
-            return base
+            return {**base, "guaranty_fund": 0.0}
 
         try:
             loop = asyncio.get_running_loop()
-            total, usdc6 = await loop.run_in_executor(
+            stats = await loop.run_in_executor(
                 None, lambda: self._contract.functions.getStats().call()
             )
+            # stats = (total_attacks, total_usdc_protected6, guaranty_fund6)
+            total = stats[0]
+            usdc6 = stats[1]
+            fund6 = stats[2] if len(stats) > 2 else 0
+
             return {
                 **base,
                 "total_attacks_onchain": total,
                 "total_usdc_protected_usdc": round(usdc6 / 1_000_000, 6),
+                "guaranty_fund": fund6 / 1_000_000,
                 "note": (
                     "Immutable onchain threat intelligence — "
                     "every BLOCK decision permanently recorded by ArcWarden."
                 ),
             }
         except Exception as exc:
-            logger.debug(f"[THREAT_REGISTRY] get_stats failed: {exc}")
-            return {**base, "error": str(exc)}
+            logger.error(f"[THREAT_REGISTRY] Failed to fetch stats: {exc}")
+            return {**base, "error": str(exc), "guaranty_fund": 0.0}
 
     async def sync_global_threats(self) -> list[dict]:
         """

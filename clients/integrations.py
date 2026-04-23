@@ -10,6 +10,7 @@ from typing import Optional
 import httpx
 from loguru import logger
 
+from clients.nonce_manager import nonce_lock
 from config import settings
 from modules.memory import memory
 
@@ -35,7 +36,6 @@ class ArcClient:
         self.demo_mode = settings.demo_mode
         self._w3: Optional[object] = None
         self._tx_counter = 0
-        self._nonce_lock = asyncio.Lock()
         self._used_payment_hashes: set[str] = set()
         self._usdc_token = settings.arc_usdc_token_address
         self._signer_private_key = settings.arc_signer_private_key
@@ -212,7 +212,7 @@ class ArcClient:
             data_hex = (
                 f"AW:v3:{action_hash[:8]}:{decision}:{risk_score:.3f}".encode().hex()
             )
-            async with self._nonce_lock:
+            async with nonce_lock:
                 loop = asyncio.get_running_loop()
                 nonce = await loop.run_in_executor(
                     None,
@@ -223,6 +223,9 @@ class ArcClient:
                 gas_price = await loop.run_in_executor(
                     None, lambda: self._w3.eth.gas_price
                 )
+                # Bump gas price by 15% to ensure testnet priority
+                gas_price_bumped = int(gas_price * 1.15)
+
                 tx = {
                     "chainId": self.chain_id,
                     "nonce": nonce,
@@ -230,7 +233,7 @@ class ArcClient:
                     "value": 0,
                     "data": f"0x{data_hex}",
                     "gas": 120000,
-                    "gasPrice": int(gas_price),
+                    "gasPrice": gas_price_bumped,
                 }
                 signed = Account.sign_transaction(tx, self._signer_private_key)
                 sent_hash = await loop.run_in_executor(
