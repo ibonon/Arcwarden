@@ -18,18 +18,19 @@ Detection layers:
 """
 
 import json
+import math
 import re
 import statistics
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Optional
 
-import aiosqlite
 from loguru import logger
 
 from config import settings
+from modules.memory import memory
 
 # ────────────────────────────────────────────────────────────────────────────
 # Data model
@@ -425,21 +426,20 @@ class ResponseValidationEngine:
             return findings
 
         try:
-            async with aiosqlite.connect(settings.db_path) as db:
-                async with db.execute(
-                    """
-                    SELECT primary_numeric_value
-                    FROM   response_validations
-                    WHERE  service_address = ?
-                      AND  request_type    = ?
-                      AND  verdict        != 'POISONED'
-                      AND  primary_numeric_value IS NOT NULL
-                    ORDER  BY timestamp DESC
-                    LIMIT  30
-                    """,
-                    (service_address, request_type),
-                ) as cur:
-                    rows = await cur.fetchall()
+            rows = await memory.run_query(
+                """
+                SELECT primary_numeric_value
+                FROM   response_validations
+                WHERE  service_address = ?
+                  AND  request_type    = ?
+                  AND  verdict        != 'POISONED'
+                  AND  primary_numeric_value IS NOT NULL
+                ORDER  BY timestamp DESC
+                LIMIT  30
+                """,
+                (service_address, request_type),
+                fetch="all"
+            )
 
             history = [float(r[0]) for r in rows if r[0] is not None]
             if len(history) >= 5:
@@ -657,26 +657,25 @@ class ResponseValidationEngine:
         primary_numeric: Optional[float],
     ) -> None:
         try:
-            async with aiosqlite.connect(settings.db_path) as db:
-                await db.execute(
-                    """
-                    INSERT INTO response_validations
-                        (agent_id, service_address, request_type, verdict, risk_score,
-                         findings_count, primary_numeric_value, processing_time_ms)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        agent_id,
-                        service_address,
-                        request_type,
-                        result.verdict.value,
-                        result.risk_score,
-                        len(result.findings),
-                        primary_numeric,
-                        result.processing_time_ms,
-                    ),
-                )
-                await db.commit()
+            await memory.run_query(
+                """
+                INSERT INTO response_validations
+                    (agent_id, service_address, request_type, verdict, risk_score,
+                     findings_count, primary_numeric_value, processing_time_ms)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    agent_id,
+                    service_address,
+                    request_type,
+                    result.verdict.value,
+                    result.risk_score,
+                    len(result.findings),
+                    primary_numeric,
+                    result.processing_time_ms,
+                ),
+                fetch="none"
+            )
         except Exception as exc:
             logger.debug(f"[RESP_VALIDATOR] Persist failed: {exc}")
 
@@ -688,21 +687,20 @@ class ResponseValidationEngine:
         Called by the /services/{address} endpoint to enrich the service profile.
         """
         try:
-            async with aiosqlite.connect(settings.db_path) as db:
-                async with db.execute(
-                    """
-                    SELECT
-                        COUNT(*)                                               AS total,
-                        SUM(CASE WHEN verdict = 'POISONED'   THEN 1 ELSE 0 END) AS poisoned,
-                        SUM(CASE WHEN verdict = 'SUSPICIOUS' THEN 1 ELSE 0 END) AS suspicious,
-                        AVG(risk_score)                                        AS avg_risk,
-                        MAX(timestamp)                                         AS last_seen
-                    FROM response_validations
-                    WHERE service_address = ?
-                    """,
-                    (service_address,),
-                ) as cur:
-                    row = await cur.fetchone()
+            row = await memory.run_query(
+                """
+                SELECT
+                    COUNT(*)                                               AS total,
+                    SUM(CASE WHEN verdict = 'POISONED'   THEN 1 ELSE 0 END) AS poisoned,
+                    SUM(CASE WHEN verdict = 'SUSPICIOUS' THEN 1 ELSE 0 END) AS suspicious,
+                    AVG(risk_score)                                        AS avg_risk,
+                    MAX(timestamp)                                         AS last_seen
+                FROM response_validations
+                WHERE service_address = ?
+                """,
+                (service_address,),
+                fetch="one"
+            )
 
             if not row or not row[0]:
                 return {
@@ -729,20 +727,19 @@ class ResponseValidationEngine:
     async def get_global_stats(self) -> dict:
         """Global validation statistics — used by /stats endpoint."""
         try:
-            async with aiosqlite.connect(settings.db_path) as db:
-                async with db.execute(
-                    """
-                    SELECT
-                        COUNT(*)                                                 AS total,
-                        SUM(CASE WHEN verdict = 'SAFE'       THEN 1 ELSE 0 END) AS safe,
-                        SUM(CASE WHEN verdict = 'SUSPICIOUS' THEN 1 ELSE 0 END) AS suspicious,
-                        SUM(CASE WHEN verdict = 'POISONED'   THEN 1 ELSE 0 END) AS poisoned,
-                        COUNT(DISTINCT service_address)                          AS services_evaluated,
-                        AVG(risk_score)                                          AS avg_risk
-                    FROM response_validations
-                    """
-                ) as cur:
-                    row = await cur.fetchone()
+            row = await memory.run_query(
+                """
+                SELECT
+                    COUNT(*)                                                 AS total,
+                    SUM(CASE WHEN verdict = 'SAFE'       THEN 1 ELSE 0 END) AS safe,
+                    SUM(CASE WHEN verdict = 'SUSPICIOUS' THEN 1 ELSE 0 END) AS suspicious,
+                    SUM(CASE WHEN verdict = 'POISONED'   THEN 1 ELSE 0 END) AS poisoned,
+                    COUNT(DISTINCT service_address)                          AS services_evaluated,
+                    AVG(risk_score)                                          AS avg_risk
+                FROM response_validations
+                """,
+                fetch="one"
+            )
             if not row or not row[0]:
                 return {"total": 0, "safe": 0, "suspicious": 0, "poisoned": 0}
             return {

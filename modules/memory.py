@@ -31,8 +31,15 @@ class MemoClaw:
         import os
 
         os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
-        self._db = await aiosqlite.connect(self.db_path)
+        # Increase timeout and use a single connection for the entire app life
+        self._db = await aiosqlite.connect(self.db_path, timeout=60.0)
         self._db.row_factory = aiosqlite.Row
+        
+        # Optimize for concurrency
+        await self._db.execute("PRAGMA journal_mode=WAL;")
+        await self._db.execute("PRAGMA synchronous=NORMAL;")
+        await self._db.execute("PRAGMA busy_timeout=60000;")
+        
         with open("db/schema.sql", "r") as f:
             schema = f.read()
         await self._db.executescript(schema)
@@ -40,7 +47,7 @@ class MemoClaw:
         await self._refresh_pattern_cache()
         await self._load_persistent_blacklist()
         await self.unfreeze_expired()
-        logger.info("[MEMOCLAW] Initialized — database ready")
+        logger.info("[MEMOCLAW] Initialized — database ready (WAL mode enabled)")
 
     async def close(self):
         if self._db:
@@ -248,10 +255,11 @@ class MemoClaw:
 
     async def _refresh_pattern_cache(self):
         """Refresh in-memory cache with top 50 patterns (fuzzy levels need more slots)."""
-        async with self._db.execute(
-            "SELECT pattern_id, risk_weight FROM patterns ORDER BY risk_weight DESC LIMIT 50"
-        ) as cursor:
-            rows = await cursor.fetchall()
+        async with self._lock:
+            async with self._db.execute(
+                "SELECT pattern_id, risk_weight FROM patterns ORDER BY risk_weight DESC LIMIT 50"
+            ) as cursor:
+                rows = await cursor.fetchall()
         self._pattern_cache = {row["pattern_id"]: row["risk_weight"] for row in rows}
 
     # ────────────────────────────────────────────────────────────────────────────
@@ -297,40 +305,66 @@ class MemoClaw:
             )
             await self._db.commit()
 
-    async def log_attack(self, pattern_id: str, agent_id: str, amount_usdc: float):
+    async def learn_from_onchain(self, threats: list[dict]):
+        """Integrate threats synced from the blockchain into local pattern memory."""
+        if not threats:
+            return
+            
         async with self._lock:
-            await self._db.execute(
-                """INSERT INTO attacks (pattern_id, agent_id, amount_attempted_usdc, amount_saved_usdc)
-                   VALUES (?, ?, ?, ?)""",
-                (pattern_id, agent_id, amount_usdc, amount_usdc),
-            )
+            for threat in threats:
+                # If risk > 0.7, add to local pattern database with high weight
+                pattern_id = threat["pattern_hash"]
+                weight = threat["risk_score"]
+                
+                await self._db.execute(
+                    """
+                    INSERT INTO patterns (pattern_id, risk_weight, description)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(pattern_id) DO UPDATE SET
+                        risk_weight = MAX(risk_weight, EXCLUDED.risk_weight)
+                    """,
+                    (pattern_id, weight, f"On-chain threat (sync: {threat['tx_hash'][:10]}...)"),
+                )
             await self._db.commit()
+        await self._refresh_pattern_cache()
+        logger.info(f"[MEMOCLAW] Integrated {len(threats)} global threats into local memory")
 
     # ────────────────────────────────────────────────────────────────────────────
     # Dashboard Queries
     # ────────────────────────────────────────────────────────────────────────────
 
     async def get_recent_decisions(self, limit: int = 50) -> list[dict]:
-        async with self._db.execute(
-            "SELECT * FROM decisions ORDER BY timestamp DESC LIMIT ?", (limit,)
-        ) as cursor:
-            rows = await cursor.fetchall()
+        async with self._lock:
+            async with self._db.execute(
+                """SELECT * FROM decisions
+                WHERE arc_tx_hash NOT LIKE '0xSIM_%'
+                    AND arc_tx_hash NOT LIKE '0xERROR_%'
+                    AND arc_tx_hash != ''
+                ORDER BY timestamp DESC LIMIT ?""",
+                (limit,),
+            ) as cursor:
+                rows = await cursor.fetchall()
         return [dict(r) for r in rows]
 
     async def get_stats(self) -> dict:
-        async with self._db.execute(
-            "SELECT decision, COUNT(*) as cnt FROM decisions GROUP BY decision"
-        ) as cursor:
-            rows = await cursor.fetchall()
-        counts = {r["decision"]: r["cnt"] for r in rows}
+        async with self._lock:
+            async with self._db.execute(
+                """SELECT decision, COUNT(*) as cnt FROM decisions
+                WHERE arc_tx_hash NOT LIKE '0xSIM_%'
+                    AND arc_tx_hash NOT LIKE '0xERROR_%'
+                    AND arc_tx_hash != ''
+                GROUP BY decision"""
+            ) as cursor:
+                rows = await cursor.fetchall()
+            counts = {r["decision"]: r["cnt"] for r in rows}
 
-        async with self._db.execute(
-            "SELECT COALESCE(SUM(amount_saved_usdc), 0) as saved FROM attacks"
-        ) as cursor:
-            saved = (await cursor.fetchone())["saved"]
+            async with self._db.execute(
+                "SELECT COALESCE(SUM(amount_saved_usdc), 0) as saved FROM attacks"
+            ) as cursor:
+                saved = (await cursor.fetchone())["saved"]
 
-        async with self._db.execute("SELECT COUNT(*) as cnt FROM patterns") as cursor:
-            pattern_count = (await cursor.fetchone())["cnt"]
+            async with self._db.execute("SELECT COUNT(*) as cnt FROM patterns") as cursor:
+                pattern_count = (await cursor.fetchone())["cnt"]
 
         return {
             "allow": counts.get("ALLOW", 0),
@@ -375,17 +409,19 @@ class MemoClaw:
         }
 
     async def get_top_patterns(self, limit: int = 5) -> list[dict]:
-        async with self._db.execute(
-            "SELECT * FROM patterns ORDER BY risk_weight DESC LIMIT ?", (limit,)
-        ) as cursor:
-            rows = await cursor.fetchall()
+        async with self._lock:
+            async with self._db.execute(
+                "SELECT * FROM patterns ORDER BY risk_weight DESC LIMIT ?", (limit,)
+            ) as cursor:
+                rows = await cursor.fetchall()
         return [dict(r) for r in rows]
 
     async def get_all_agents(self) -> list[dict]:
-        async with self._db.execute(
-            "SELECT * FROM agents ORDER BY tx_count DESC"
-        ) as cursor:
-            rows = await cursor.fetchall()
+        async with self._lock:
+            async with self._db.execute(
+                "SELECT * FROM agents ORDER BY tx_count DESC"
+            ) as cursor:
+                rows = await cursor.fetchall()
         return [dict(r) for r in rows]
 
     async def log_episode(
@@ -416,11 +452,12 @@ class MemoClaw:
             await self._db.commit()
 
     async def get_recent_episodes(self, limit: int = 200) -> list[dict]:
-        async with self._db.execute(
-            "SELECT * FROM episodic_memory ORDER BY timestamp DESC LIMIT ?",
-            (limit,),
-        ) as cursor:
-            rows = await cursor.fetchall()
+        async with self._lock:
+            async with self._db.execute(
+                "SELECT * FROM episodic_memory ORDER BY timestamp DESC LIMIT ?",
+                (limit,),
+            ) as cursor:
+                rows = await cursor.fetchall()
         return [dict(r) for r in rows]
 
     async def record_policy_update(
@@ -440,10 +477,11 @@ class MemoClaw:
             await self._db.commit()
 
     async def get_latest_policy_update(self) -> dict | None:
-        async with self._db.execute(
-            "SELECT * FROM policy_updates ORDER BY created_at DESC LIMIT 1"
-        ) as cursor:
-            row = await cursor.fetchone()
+        async with self._lock:
+            async with self._db.execute(
+                "SELECT * FROM policy_updates ORDER BY created_at DESC LIMIT 1"
+            ) as cursor:
+                row = await cursor.fetchone()
         return dict(row) if row else None
 
     # ────────────────────────────────────────────────────────────────────────────
@@ -452,11 +490,12 @@ class MemoClaw:
 
     async def is_agent_frozen(self, agent_id: str) -> bool:
         """Return True if agent is currently frozen (unexpired freeze in DB)."""
-        async with self._db.execute(
-            "SELECT 1 FROM agent_freeze WHERE agent_id = ? AND frozen_until > CURRENT_TIMESTAMP",
-            (agent_id,),
-        ) as cursor:
-            return await cursor.fetchone() is not None
+        async with self._lock:
+            async with self._db.execute(
+                "SELECT 1 FROM agent_freeze WHERE agent_id = ? AND frozen_until > CURRENT_TIMESTAMP",
+                (agent_id,),
+            ) as cursor:
+                return await cursor.fetchone() is not None
 
     async def freeze_agent(
         self, agent_id: str, frozen_until: str, reason: str = "auto-freeze"
@@ -494,11 +533,12 @@ class MemoClaw:
     ) -> bool:
         """Auto-freeze agent if blocked >= threshold times in the window. Returns True if frozen."""
         cutoff = (datetime.utcnow() - timedelta(minutes=window_minutes)).isoformat()
-        async with self._db.execute(
-            "SELECT COUNT(*) as cnt FROM decisions WHERE agent_id = ? AND decision = 'BLOCK' AND timestamp > ?",
-            (agent_id, cutoff),
-        ) as cursor:
-            row = await cursor.fetchone()
+        async with self._lock:
+            async with self._db.execute(
+                "SELECT COUNT(*) as cnt FROM decisions WHERE agent_id = ? AND decision = 'BLOCK' AND timestamp > ?",
+                (agent_id, cutoff),
+            ) as cursor:
+                row = await cursor.fetchone()
         if row and row["cnt"] >= threshold:
             frozen_until = (
                 datetime.utcnow() + timedelta(minutes=freeze_minutes)
@@ -516,8 +556,9 @@ class MemoClaw:
         try:
             from modules.security_engine import add_to_blacklist
 
-            async with self._db.execute("SELECT address FROM blacklist") as cursor:
-                rows = await cursor.fetchall()
+            async with self._lock:
+                async with self._db.execute("SELECT address FROM blacklist") as cursor:
+                    rows = await cursor.fetchall()
             for row in rows:
                 add_to_blacklist(row["address"])
             if rows:
@@ -544,6 +585,49 @@ class MemoClaw:
         logger.warning(
             f"[MEMOCLAW] 🚫 {address} added to persistent blacklist — {reason}"
         )
+
+    async def is_known_drain_contract(self, address: str) -> bool:
+        """
+        Vérifie si une adresse est un contrat drain connu.
+        Cherche dans :
+          1. La blacklist persistante (en mémoire + SQLite)
+          2. L'historique d'attaques MemoClaw (3+ attaques vers cette adresse)
+
+        Utilisé par le Contract Inspector (couche 4 du Risk Engine).
+        """
+        addr = address.lower().strip()
+        if not addr:
+            return False
+
+        # 1. Blacklist persistante (en mémoire — O(1))
+        # getattr guard : _persistent_blacklist peut ne pas être initialisé
+        # si la sous-classe ou le test ne l'a pas défini.
+        if addr in getattr(self, "_persistent_blacklist", set()):
+            return True
+
+        async with self._lock:
+            try:
+                # 2. Table blacklist SQLite
+                async with self._db.execute(
+                    "SELECT 1 FROM blacklist WHERE address = ? LIMIT 1",
+                    (addr,),
+                ) as cur:
+                    if await cur.fetchone():
+                        return True
+
+                # 3. Historique attaques : 3+ attaques vers cette destination
+                async with self._db.execute(
+                    "SELECT COUNT(*) FROM attacks WHERE pattern_id LIKE ?",
+                    (f"%{addr[:10]}%",),
+                ) as cur:
+                    row = await cur.fetchone()
+                    if row and int(row[0]) >= 3:
+                        return True
+
+            except Exception as exc:
+                logger.debug(f"[MEMOCLAW] is_known_drain_contract check failed: {exc}")
+
+        return False
 
     # ────────────────────────────────────────────────────────────────────────────
     # Flow Windows — Anti-Splitting / Sybil Detection
@@ -573,20 +657,21 @@ class MemoClaw:
         Retourne le flux cumulé de cet agent vers cette destination
         dans les N dernières minutes.
         """
-        async with self._db.execute(
-            """SELECT
-                COUNT(*)         AS tx_count,
-                SUM(amount_usdc) AS total_amount,
-                MAX(amount_usdc) AS max_single,
-                MIN(amount_usdc) AS min_single
-               FROM flow_windows
-               WHERE agent_id = ?
-                 AND destination = ?
-                 AND timestamp > datetime('now', ? || ' minutes')
-            """,
-            (agent_id, destination, f"-{window_minutes}"),
-        ) as cur:
-            row = await cur.fetchone()
+        async with self._lock:
+            async with self._db.execute(
+                """SELECT
+                    COUNT(*)         AS tx_count,
+                    SUM(amount_usdc) AS total_amount,
+                    MAX(amount_usdc) AS max_single,
+                    MIN(amount_usdc) AS min_single
+                FROM flow_windows
+                WHERE agent_id = ?
+                    AND destination = ?
+                    AND timestamp > datetime('now', ? || ' minutes')
+                """,
+                (agent_id, destination, f"-{window_minutes}"),
+            ) as cur:
+                row = await cur.fetchone()
         return {
             "tx_count": row["tx_count"] or 0,
             "total_amount": row["total_amount"] or 0.0,
@@ -603,18 +688,19 @@ class MemoClaw:
         Retourne le flux cumulé de cet agent vers TOUTES destinations
         dans les N dernières minutes — détecte le splitting multi-dest.
         """
-        async with self._db.execute(
-            """SELECT
-                COUNT(*)                    AS tx_count,
-                COUNT(DISTINCT destination) AS dest_count,
-                SUM(amount_usdc)            AS total_amount
-               FROM flow_windows
-               WHERE agent_id = ?
-                 AND timestamp > datetime('now', ? || ' minutes')
-            """,
-            (agent_id, f"-{window_minutes}"),
-        ) as cur:
-            row = await cur.fetchone()
+        async with self._lock:
+            async with self._db.execute(
+                """SELECT
+                    COUNT(*)                    AS tx_count,
+                    COUNT(DISTINCT destination) AS dest_count,
+                    SUM(amount_usdc)            AS total_amount
+                FROM flow_windows
+                WHERE agent_id = ?
+                    AND timestamp > datetime('now', ? || ' minutes')
+                """,
+                (agent_id, f"-{window_minutes}"),
+            ) as cur:
+                row = await cur.fetchone()
         return {
             "tx_count": row["tx_count"] or 0,
             "dest_count": row["dest_count"] or 0,
@@ -639,6 +725,37 @@ class MemoClaw:
         await self._refresh_pattern_cache()
         await self.unfreeze_expired()
         logger.debug("[MEMOCLAW] Pattern consolidation + freeze cleanup complete")
+
+    async def log_treasury(self, tx_type: str, amount_usdc: float, description: str):
+        """Thread-safe logging of treasury events."""
+        async with self._lock:
+            await self._db.execute(
+                "INSERT INTO treasury_log (type, amount_usdc, description) VALUES (?, ?, ?)",
+                (tx_type, amount_usdc, description),
+            )
+            await self._db.commit()
+
+    # ────────────────────────────────────────────────────────────────────────────
+    # Generic DB Access (to prevent 'database is locked' by multiple connections)
+    # ────────────────────────────────────────────────────────────────────────────
+
+    async def run_query(self, sql: str, params: tuple = (), fetch: str = "none"):
+        """
+        Execute a query using the central connection and global lock.
+        fetch: 'none' | 'one' | 'all'
+        """
+        if not self._db:
+            return None
+            
+        async with self._lock:
+            # aiosqlite connection already has Row factory set in initialize()
+            async with self._db.execute(sql, params) as cursor:
+                if fetch == "one":
+                    return await cursor.fetchone()
+                if fetch == "all":
+                    return await cursor.fetchall()
+                await self._db.commit()
+                return None
 
 
 memory = MemoClaw()

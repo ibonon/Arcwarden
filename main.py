@@ -16,6 +16,7 @@ from loguru import logger
 
 from agent.loop import agent
 from clients.integrations import arc_client
+from clients.threat_registry import threat_registry
 from config import settings
 from ecosystem.orchestrator import ecosystem_orchestrator
 from modules.ai_engines import policy_brain
@@ -119,7 +120,9 @@ async def lifespan(app: FastAPI):
       6. Treasury sync from Circle API
       7. Arc L1 client initialisation
       8. Autonomous agent loop start
-      9. Ecosystem orchestrator registration (NOT started — waits for /simulate)
+      9. Collective Intelligence sync from onchain
+     10. Ecosystem orchestrator registration (NOT started — waits for /simulate)
+     11. ThreatRegistry Vyper contract client  ← onchain attack recording
     """
     logger.info("=" * 60)
     logger.info("  🛡️  ArcWarden v3.0 — Autonomous Security Oracle")
@@ -187,10 +190,37 @@ async def lifespan(app: FastAPI):
     await agent.start()
     logger.info("[MAIN] ✅ Agent core loop started (100 ms cycles)")
 
-    # 9 ── Ecosystem orchestrator — registered but NOT started
+    # 9 ── Collective Intelligence Sync
+    if threat_registry.is_enabled:
+        threats = await threat_registry.sync_global_threats()
+        await memory.learn_from_onchain(threats)
+        logger.info("[MAIN] ✅ Collective Intelligence sync complete")
+
+    # 10 ── Ecosystem orchestrator — registered but NOT started
     #       Started lazily on POST /simulate
     app.state.ecosystem_orchestrator = ecosystem_orchestrator
     logger.info("[MAIN] ✅ Ecosystem orchestrator registered (awaiting POST /simulate)")
+
+    # 11 ── ThreatRegistry Vyper contract client
+    #        Gracefully disabled if THREAT_REGISTRY_ADDRESS not set in .env.
+    #        Deploy first: python scripts/deploy_contract.py
+    try:
+        registry_ok = await threat_registry.initialize()
+        if registry_ok:
+            reg_stats = await threat_registry.get_stats()
+            logger.success(
+                f"[MAIN] ✅ ThreatRegistry contract online "
+                f"| addr={settings.threat_registry_address[:16]}… "
+                f"| attacks_onchain={reg_stats.get('total_attacks_onchain', 0)} "
+                f"| usdc_protected=${reg_stats.get('total_usdc_protected_usdc', 0.0):.4f}"
+            )
+        else:
+            logger.info(
+                "[MAIN] ⚪ ThreatRegistry disabled "
+                "(run: python scripts/deploy_contract.py, then set THREAT_REGISTRY_ADDRESS)"
+            )
+    except Exception as _e:
+        logger.warning(f"[MAIN] ThreatRegistry init error ({_e}) — recording disabled")
 
     # ── Startup diagnostics ───────────────────────────────────────────────────
     val_stats = await response_validator.get_global_stats()
@@ -207,6 +237,9 @@ async def lifespan(app: FastAPI):
     logger.success("  API   → http://localhost:8000")
     logger.success("  Docs  → http://localhost:8000/docs")
     logger.success("  POST /validate-response — Response poisoning detection")
+    logger.success(
+        f"  ThreatRegistry → {'ENABLED' if threat_registry.is_enabled else 'disabled (deploy contract first)'}"
+    )
     logger.success("  Logs  → logs/arcwarden_<date>.log")
     logger.success("=" * 60)
 

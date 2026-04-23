@@ -17,9 +17,11 @@ from loguru import logger
 
 from agent.loop import AgentMode
 from clients.integrations import arc_client
+from clients.threat_registry import LAYER_BEHAVIOR, LAYER_CONTRACT, LAYER_SERVICE, LAYER_SPLITTING, threat_registry
 from config import settings
 from ecosystem.orchestrator import ecosystem_orchestrator
 from modules.ai_engines import escalation_engine, policy_brain
+from modules.contract_inspector import contract_inspector
 from modules.memory import memory
 from modules.response_validator import ValidationVerdict, response_validator
 from modules.security_engine import ActionInput, Decision, decision_engine, risk_engine
@@ -119,7 +121,9 @@ def register_routes(app: FastAPI):
                     if path == "/evaluate"
                     else settings.arcwarden_escalate_price_usdc
                 )
-                price_micro = int(price * 1_000_000)  # Convert to micro-USDC
+                # Arc USDC is native with 18 decimals (isNative=True, confirmed by Circle API).
+                # maxAmountRequired must be in the token's smallest unit.
+                price_units = int(price * 10**settings.arc_usdc_decimals)
 
                 return JSONResponse(
                     status_code=402,
@@ -130,12 +134,14 @@ def register_routes(app: FastAPI):
                             {
                                 "scheme": "exact",
                                 "network": "arc-testnet",
-                                "maxAmountRequired": str(price_micro),
+                                "maxAmountRequired": str(price_units),
                                 "resource": path,
                                 "description": f"ArcWarden security evaluation — ${price} USDC",
                                 "mimeType": "application/json",
                                 "payTo": wallet,
                                 "asset": "USDC",
+                                "decimals": settings.arc_usdc_decimals,
+                                "isNative": True,
                             }
                         ],
                     },
@@ -253,6 +259,7 @@ def register_routes(app: FastAPI):
         allow_threshold, block_threshold = await policy_brain.get_thresholds()
         latest_policy = await memory.get_latest_policy_update()
         val_global = await response_validator.get_global_stats()
+        registry_stats = await threat_registry.get_stats()
         return {
             "decisions": stats,
             "top_patterns": patterns,
@@ -264,6 +271,7 @@ def register_routes(app: FastAPI):
                 "latest_update": latest_policy,
             },
             "response_validation": val_global,
+            "threat_registry": registry_stats,
         }
 
     @app.get("/ecosystem/status", tags=["Simulation"])
@@ -293,14 +301,23 @@ def register_routes(app: FastAPI):
                 detail="ArcWarden treasury empty — service temporarily unavailable",
             )
 
-        # Record revenue
-        await treasury.record_revenue(settings.arcwarden_eval_price_usdc, "eval_fee")
-
         # Ensure agent exists in memory
         await memory.ensure_agent(action.agent_id)
 
         # Get agent profile from MemoClaw
         agent_profile = await memory.get_agent(action.agent_id)
+
+        # Record revenue with Dynamic Risk Pricing
+        # If agent is risky or global threats are high, price increases (Surge Pricing)
+        base_price = settings.arcwarden_eval_price_usdc
+        risk_surge = 1.0
+        if agent_profile and agent_profile.get("trust_score", 1.0) < 0.3:
+            risk_surge = 5.0  # 5x price for untrusted agents
+        elif agent_profile and agent_profile.get("trust_score", 1.0) < 0.6:
+            risk_surge = 2.0
+            
+        final_price = base_price * risk_surge
+        await treasury.record_revenue(final_price, f"eval_fee_surge_{risk_surge}x")
 
         # MemoClaw freeze gate — instant BLOCK for known bad actors (survives restarts)
         if await memory.is_agent_frozen(action.agent_id):
@@ -344,6 +361,21 @@ def register_routes(app: FastAPI):
         svc_eval = await service_registry.evaluate_service(action.destination)
         action.context["service_eval"] = svc_eval
 
+        # ── Couche 4 : Contract Inspector ─────────────────────────────────
+        contract_eval = await contract_inspector.analyze(action.destination)
+        action.context["contract_eval"] = {
+            "is_contract": contract_eval.is_contract,
+            "risk_delta": contract_eval.risk_delta,
+            "flags": contract_eval.flags,
+            "reason": contract_eval.reason,
+            "bytecode_size": contract_eval.bytecode_size,
+        }
+        if contract_eval.is_contract:
+            logger.debug(
+                f"[GATEWAY] Contract detected: {action.destination[:14]}… "
+                f"delta={contract_eval.risk_delta:.2f} flags={contract_eval.flags[:2]}"
+            )
+
         # Compute risk score
         risk = await risk_engine.score(action, agent_profile, pattern_extra)
 
@@ -384,6 +416,32 @@ def register_routes(app: FastAPI):
             await memory.log_attack(pattern_id, action.agent_id, action.amount_usdc)
             # MemoClaw auto-freeze: 3 BLOCKs in 5 min → frozen for 10 min
             await memory.auto_freeze_check(action.agent_id)
+
+            # ── ThreatRegistry: record blocked attack onchain (fire-and-forget) ──
+            # Determine which security layer triggered the block
+            _triggered = risk.rules_triggered
+            _layer = LAYER_BEHAVIOR  # default: behavioural anomaly
+            if any("splitting" in r or "cumulative_flow" in r or "multi_dest" in r or "uniform_micro" in r for r in _triggered):
+                _layer = LAYER_SPLITTING
+            elif any("service" in r.lower() for r in _triggered):
+                _layer = LAYER_SERVICE
+            elif any("contract" in r.lower() for r in _triggered):
+                _layer = LAYER_CONTRACT
+
+            # Agent wallet: use arcwarden_wallet_address as a fallback (agent_id is a string ID)
+            _agent_wallet = action.context.get("agent_wallet") or settings.arcwarden_wallet_address
+            logger.info(f"[GATEWAY] 🛡️ Triggering onchain recording for blocked attack (layer={_layer})")
+            asyncio.create_task(
+                threat_registry.record_attack(
+                    agent_id=action.agent_id,
+                    agent_wallet_address=_agent_wallet,
+                    action_type=action.action_type,
+                    destination=action.destination,
+                    amount_usdc=action.amount_usdc,
+                    risk_score=risk.risk_score,
+                    layer=_layer,
+                )
+            )
 
         # ── Record service interaction outcome ─────────────────────────────────
         svc_outcome = "paid" if dec == "ALLOW" else "blocked"
@@ -654,13 +712,13 @@ def register_routes(app: FastAPI):
         Returns aggregated flow windows for the last 10 minutes, enriched
         with ratio vs. agent average — used by the Splitting Detector panel.
         """
-        import aiosqlite as _aio
+        if not memory._db:
+            return []
 
         rows = []
-        async with _aio.connect(settings.db_path) as db:
-            db.row_factory = _aio.Row
-            # Aggregate per (agent_id, destination) in the last 10 min
-            cur = await db.execute(
+        # Reuse existing connection to avoid 'database is locked' on Windows
+        async with memory._lock:
+            cur = await memory._db.execute(
                 """
                 SELECT
                     fw.agent_id,
@@ -702,14 +760,12 @@ def register_routes(app: FastAPI):
         Returns the top services by total volume received — used by the
         Service Registry panel in the dashboard.
         """
-        import json as _json
-
-        import aiosqlite as _aio
+        if not memory._db:
+            return []
 
         rows = []
-        async with _aio.connect(settings.db_path) as db:
-            db.row_factory = _aio.Row
-            cur = await db.execute(
+        async with memory._lock:
+            cur = await memory._db.execute(
                 """
                 SELECT address, name, trust_level, category,
                        total_received, unique_payers, complaints,
@@ -732,7 +788,7 @@ def register_routes(app: FastAPI):
                         "complaints": r["complaints"] or 0,
                         "first_seen": r["first_seen"],
                         "last_seen": r["last_seen"],
-                        "tags": _json.loads(r["tags"] or "[]"),
+                        "tags": json.loads(r["tags"] or "[]"),
                     }
                 )
         return rows
@@ -749,20 +805,19 @@ def register_routes(app: FastAPI):
         # Fetch only the last 50 confirmed hashes for the proof payload
         recent_confirmed_hashes: list[str] = []
         try:
-            import aiosqlite as _aio
-
-            async with _aio.connect(settings.db_path) as _db:
-                cur = await _db.execute(
-                    """
-                    SELECT arc_tx_hash FROM decisions
-                    WHERE arc_tx_hash != ''
-                      AND arc_tx_hash NOT LIKE '0xSIM_%'
-                      AND arc_tx_hash NOT LIKE '0xERROR_%'
-                    ORDER BY timestamp DESC
-                    LIMIT 50
-                    """
-                )
-                recent_confirmed_hashes = [row[0] for row in await cur.fetchall()]
+            if memory._db:
+                async with memory._lock:
+                    cur = await memory._db.execute(
+                        """
+                        SELECT arc_tx_hash FROM decisions
+                        WHERE arc_tx_hash != ''
+                          AND arc_tx_hash NOT LIKE '0xSIM_%'
+                          AND arc_tx_hash NOT LIKE '0xERROR_%'
+                        ORDER BY timestamp DESC
+                        LIMIT 50
+                        """
+                    )
+                    recent_confirmed_hashes = [row[0] for row in await cur.fetchall()]
         except Exception:
             pass
 
@@ -791,9 +846,22 @@ def register_routes(app: FastAPI):
                 "valid_tx_count": confirmed_onchain_count,
                 "target_50_met": confirmed_onchain_count >= 50,
                 "recent_tx_hashes": recent_confirmed_hashes,
+                "explorer_links": [
+                    f"{settings.arc_explorer_url}/tx/{h}"
+                    for h in recent_confirmed_hashes[:10]
+                ],
+                "signer_explorer": (
+                    f"{settings.arc_explorer_url}/address/{settings.arc_signer_address}"
+                    if settings.arc_signer_address
+                    else None
+                ),
+                "arc_explorer": settings.arc_explorer_url,
+                "arc_chain_id": settings.arc_chain_id,
+                "arc_rpc": settings.arc_rpc_url,
                 "note": (
                     "simulated = 0xSIM_* hashes (DEMO_MODE=true). "
-                    "confirmed = real Arc L1 hashes (DEMO_MODE=false)."
+                    "confirmed = real Arc L1 hashes (DEMO_MODE=false). "
+                    "Verify any hash independently at testnet.arcscan.app."
                 ),
             },
             "economics": {
@@ -807,6 +875,20 @@ def register_routes(app: FastAPI):
                 "block": stats.get("block", 0),
                 "escalate": stats.get("escalate", 0),
                 "patterns_learned": stats.get("patterns_learned", 0),
+            },
+            "threat_registry": await threat_registry.get_stats(),
+            "contract_inspector": {
+                "enabled": True,
+                "detection_layers": [
+                    "eoa_vs_contract",
+                    "service_registry_crosscheck",
+                    "memoclaw_drain_history",
+                    "dangerous_selectors_4bytes",
+                    "delegatecall_proxy_opcode_0xF4",
+                    "selfdestruct_opcode_0xFF",
+                    "eip1167_minimal_proxy",
+                ],
+                "note": "Bytecode analysis uses correct EVM opcodes (0xF4=DELEGATECALL, 0xFF=SELFDESTRUCT) and keccak256 function selectors — not heuristic patterns.",
             },
             "ecosystem": ecosystem_orchestrator.get_status(),
             "margin_story": {
@@ -853,6 +935,7 @@ def register_routes(app: FastAPI):
                         "confirmed_onchain_tx_count": confirmed_onchain_tx_count,
                         "target_50_met": confirmed_onchain_tx_count >= 50,
                     },
+                    "threat_registry": await threat_registry.get_stats(),
                     "top_patterns": patterns,
                     "agents_tracked": len(agents),
                     "ecosystem": ecosystem_orchestrator.get_status(),

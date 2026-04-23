@@ -321,7 +321,7 @@ class RiskEngine:
 
         # Règle 1 : flux cumulé vers cette destination dépasse le seuil
         total_to_dest = cumulative.get("total_amount", 0.0)
-        if total_to_dest > avg * 15:
+        if total_to_dest > max(0.50, avg * 50):  # Relaxed to $0.50 minimum
             C += 0.35
             rules.append(
                 RuleResult(
@@ -331,7 +331,7 @@ class RiskEngine:
 
         # Règle 2 : trop de micro-transactions vers la même destination
         tx_count_dest = cumulative.get("tx_count", 0)
-        if tx_count_dest > 8:
+        if tx_count_dest > 15:  # Relaxed from 8 to 15
             C += 0.25
             rules.append(
                 RuleResult(
@@ -342,7 +342,7 @@ class RiskEngine:
         # Règle 3 : dispersion multi-destinations (Sybil avancé)
         dest_count = global_flow.get("dest_count", 0)
         global_total = global_flow.get("total_amount", 0.0)
-        if dest_count > 4 and global_total > avg * 20:
+        if dest_count > 10 and global_total > max(1.0, avg * 100):  # Relaxed
             C += 0.40
             rules.append(
                 RuleResult(
@@ -355,7 +355,9 @@ class RiskEngine:
         # Règle 4 : micro-transactions uniformes (pattern de fragmentation)
         max_s = cumulative.get("max_single", 0)
         min_s = cumulative.get("min_single", 0)
-        if tx_count_dest > 5 and max_s > 0 and (max_s - min_s) / max_s < 0.15:
+        if (
+            tx_count_dest > 10 and max_s > 0 and (max_s - min_s) / max_s < 0.10
+        ):  # Relaxed
             variance_ratio = (max_s - min_s) / max_s
             C += 0.30
             rules.append(
@@ -392,6 +394,52 @@ class RiskEngine:
                 )
             else:
                 rules.append(RuleResult(f"service_unknown_{svc_name}", svc_delta, True))
+
+        # ── Score CONTRACT INSPECTION (couche 4) ─────────────────────────
+        contract_eval = action.context.get("contract_eval", {})
+        contract_delta = float(contract_eval.get("risk_delta", 0.0))
+        if contract_delta != 0.0:
+            contract_flags = contract_eval.get("flags", [])
+            contract_reason = contract_eval.get("reason", "unknown_contract")
+
+            if contract_delta >= 0.70:
+                # Contrat drain confirmé → BLOCK immédiat
+                hard_block = True
+                hard_block_reason = "known_drain_contract"
+                rules.append(
+                    RuleResult(
+                        f"CONTRACT_DRAIN_{contract_reason[:30]}", contract_delta, True
+                    )
+                )
+                A += contract_delta
+
+            elif contract_delta >= 0.35:
+                # Fonctions withdraw dangereuses détectées
+                hard_block = True
+                hard_block_reason = "contract_dangerous_withdraw_function"
+                rules.append(
+                    RuleResult(f"contract_dangerous_selectors", contract_delta, True)
+                )
+                A += contract_delta
+
+            elif contract_delta > 0:
+                # Contrat inconnu / proxy
+                flag_str = (
+                    contract_flags[0] if contract_flags else "unverified_contract"
+                )
+                rules.append(RuleResult(f"contract_{flag_str}", contract_delta, True))
+                A += contract_delta
+
+            elif contract_delta < 0:
+                # Contrat vérifié → bonus de confiance
+                flag_str = contract_flags[0] if contract_flags else "verified_contract"
+                rules.append(RuleResult(f"contract_{flag_str}", contract_delta, True))
+                A += contract_delta  # négatif = réduit le risque
+
+            logger.debug(
+                f"[RISK] contract_eval: delta={contract_delta:.2f} "
+                f"flags={contract_flags[:2]} hard_block={hard_block}"
+            )
 
         # Scoring
         components_raw = np.array([A, C, H])

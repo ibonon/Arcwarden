@@ -125,7 +125,11 @@ class PolicyBrain:
                 new_block = float(data.get("block_threshold", block_th))
                 rationale = str(data.get("rationale", "ai_update"))
             else:
-                logger.warning(f"[POLICY_BRAIN] AI critique fallback: {status}")
+                if status == "credits_exhausted":
+                    logger.warning("[POLICY_BRAIN] AI critique disabled (Out of credits). Using rule-based fallback.")
+                else:
+                    logger.warning(f"[POLICY_BRAIN] AI critique fallback: {status}")
+                
                 new_allow, new_block, rationale = await self._fallback_adjustment(
                     episodes
                 )

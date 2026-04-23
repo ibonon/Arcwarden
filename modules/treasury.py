@@ -72,14 +72,16 @@ class TreasuryManager:
             )
             return
         try:
-            async with self._db._db.execute(
-                """
-                SELECT type, COALESCE(SUM(amount_usdc), 0.0) AS total
-                FROM treasury_log
-                GROUP BY type
-                """
-            ) as cursor:
-                rows = await cursor.fetchall()
+            # Use MemoClaw lock to prevent 'database is locked' during recovery
+            async with self._db._lock:
+                async with self._db._db.execute(
+                    """
+                    SELECT type, COALESCE(SUM(amount_usdc), 0.0) AS total
+                    FROM treasury_log
+                    GROUP BY type
+                    """
+                ) as cursor:
+                    rows = await cursor.fetchall()
 
             earned = 0.0
             spent = 0.0
@@ -179,11 +181,7 @@ class TreasuryManager:
             self._state.total_earned += amount_usdc
             circle_client.add_revenue(amount_usdc)
         if self._db:
-            await self._db._db.execute(
-                "INSERT INTO treasury_log (type, amount_usdc, description) VALUES (?, ?, ?)",
-                ("revenue", amount_usdc, description),
-            )
-            await self._db._db.commit()
+            await self._db.log_treasury("revenue", amount_usdc, description)
         await self._check_mode_change()
         logger.debug(
             f"[TREASURY] +${amount_usdc:.6f} ({description}) → balance=${self._state.balance:.6f}"

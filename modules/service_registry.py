@@ -7,10 +7,10 @@ import json
 from enum import Enum
 from dataclasses import dataclass, field
 
-import aiosqlite
 from loguru import logger
 
 from config import settings
+from modules.memory import memory
 
 
 # ────────────────────────────────────────────────────────────────────────────────
@@ -66,18 +66,17 @@ class ServiceRegistry:
 
     async def initialize(self):
         """Peuple le registre avec les services vérifiés au démarrage."""
-        async with aiosqlite.connect(settings.db_path) as db:
-            for svc in self.BOOTSTRAP_VERIFIED:
-                await db.execute(
-                    """
-                    INSERT OR IGNORE INTO service_registry
-                        (address, name, trust_level, category, tags)
-                    VALUES (?, ?, 'VERIFIED', ?, ?)
-                    """,
-                    (svc["address"], svc["name"],
-                     svc["category"], json.dumps(svc["tags"])),
-                )
-            await db.commit()
+        for svc in self.BOOTSTRAP_VERIFIED:
+            await memory.run_query(
+                """
+                INSERT OR IGNORE INTO service_registry
+                    (address, name, trust_level, category, tags)
+                VALUES (?, ?, 'VERIFIED', ?, ?)
+                """,
+                (svc["address"], svc["name"],
+                 svc["category"], json.dumps(svc["tags"])),
+                fetch="none"
+            )
         logger.info(
             f"[SERVICE_REGISTRY] Initialized with "
             f"{len(self.BOOTSTRAP_VERIFIED)} verified services"
@@ -87,13 +86,11 @@ class ServiceRegistry:
 
     async def get_service_profile(self, address: str) -> ServiceProfile | None:
         """Return the full profile for an address, or None if unknown."""
-        async with aiosqlite.connect(settings.db_path) as db:
-            db.row_factory = aiosqlite.Row
-            cur = await db.execute(
-                "SELECT * FROM service_registry WHERE address = ?",
-                (address,),
-            )
-            row = await cur.fetchone()
+        row = await memory.run_query(
+            "SELECT * FROM service_registry WHERE address = ?",
+            (address,),
+            fetch="one"
+        )
         if not row:
             return None
         return ServiceProfile(
@@ -194,68 +191,66 @@ class ServiceRegistry:
         Args:
             outcome: 'paid' | 'blocked' | 'complained'
         """
-        async with aiosqlite.connect(settings.db_path) as db:
-            # Créer le service s'il n'existe pas
-            await db.execute(
-                "INSERT OR IGNORE INTO service_registry (address) VALUES (?)",
-                (address,),
-            )
+        # Créer le service s'il n'existe pas
+        await memory.run_query(
+            "INSERT OR IGNORE INTO service_registry (address) VALUES (?)",
+            (address,),
+            fetch="none"
+        )
 
-            if outcome == "paid":
-                await db.execute(
-                    """
-                    UPDATE service_registry SET
-                        total_received = total_received + ?,
-                        unique_payers  = (
-                            SELECT COUNT(DISTINCT agent_id)
-                            FROM service_interactions
-                            WHERE service_address = ? AND outcome = 'paid'
-                        ) + 1,
-                        last_seen = CURRENT_TIMESTAMP
-                    WHERE address = ?
-                    """,
-                    (amount, address, address),
-                )
-
-            elif outcome == "complained":
-                await db.execute(
-                    """
-                    UPDATE service_registry SET
-                        complaints = complaints + 1,
-                        trust_level = CASE
-                            WHEN complaints + 1 >= 5 THEN 'MALICIOUS'
-                            WHEN complaints + 1 >= 2 THEN 'SUSPICIOUS'
-                            ELSE trust_level
-                        END,
-                        last_seen = CURRENT_TIMESTAMP
-                    WHERE address = ?
-                    """,
-                    (address,),
-                )
-
-            # Log l'interaction
-            await db.execute(
+        if outcome == "paid":
+            await memory.run_query(
                 """
-                INSERT INTO service_interactions
-                    (agent_id, service_address, amount_usdc, outcome)
-                VALUES (?, ?, ?, ?)
+                UPDATE service_registry
+                SET total_received = total_received + ?,
+                    unique_payers  = (SELECT COUNT(DISTINCT agent_id) FROM decisions WHERE destination = ?),
+                    last_seen      = datetime('now')
+                WHERE address = ?
                 """,
-                (agent_id, address, amount, outcome),
+                (amount, address, address),
+                fetch="none"
             )
-            await db.commit()
+        elif outcome == "complained":
+            await memory.run_query(
+                "UPDATE service_registry SET complaints = complaints + 1 WHERE address = ?",
+                (address,),
+                fetch="none"
+            )
+
+        # Sync back trust levels based on new data
+        await self._sync_trust_levels(address)
+
+    async def _sync_trust_levels(self, address: str):
+        """Met à jour le trust_level si les plaintes dépassent un seuil."""
+        profile = await self.get_service_profile(address)
+        if not profile or profile.trust in (ServiceTrust.VERIFIED, ServiceTrust.MALICIOUS):
+            return
+
+        new_trust = profile.trust
+        if profile.complaints >= 5:
+            new_trust = ServiceTrust.MALICIOUS
+        elif profile.complaints >= 1:
+            new_trust = ServiceTrust.SUSPICIOUS
+
+        if new_trust != profile.trust:
+            await memory.run_query(
+                "UPDATE service_registry SET trust_level = ? WHERE address = ?",
+                (new_trust.value, address),
+                fetch="none"
+            )
+            logger.info(f"[SERVICE_REGISTRY] {address} trust updated: {profile.trust} -> {new_trust}")
 
     async def flag_malicious(self, address: str, reason: str):
         """Marque un service comme malveillant immédiatement (admin override)."""
-        async with aiosqlite.connect(settings.db_path) as db:
-            await db.execute(
-                """
-                UPDATE service_registry
-                SET trust_level = 'MALICIOUS', last_seen = CURRENT_TIMESTAMP
-                WHERE address = ?
-                """,
-                (address,),
-            )
-            await db.commit()
+        await memory.run_query(
+            """
+            UPDATE service_registry
+            SET trust_level = 'MALICIOUS', last_seen = datetime('now')
+            WHERE address = ?
+            """,
+            (address,),
+            fetch="none"
+        )
         logger.warning(
             f"[SERVICE_REGISTRY] 🚨 Service flagged MALICIOUS: {address} — {reason}"
         )

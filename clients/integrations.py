@@ -7,11 +7,11 @@ import hashlib
 import time
 from typing import Optional
 
-import aiosqlite
 import httpx
 from loguru import logger
 
 from config import settings
+from modules.memory import memory
 
 try:
     from eth_account import Account
@@ -75,16 +75,15 @@ class ArcClient:
         Protège contre les attaques replay même après un redémarrage du serveur.
         """
         try:
-            async with aiosqlite.connect(settings.db_path) as db:
-                async with db.execute("SELECT tx_hash FROM used_payment_hashes") as cur:
-                    rows = list(await cur.fetchall())
+            rows = await memory.run_query("SELECT tx_hash FROM used_payment_hashes", fetch="all")
+            if not rows:
+                return
             for (tx_hash,) in rows:
                 self._used_payment_hashes.add(tx_hash)
-            if rows:
-                logger.info(
-                    f"[ARC] Loaded {len(rows)} used payment hash(es) from DB "
-                    f"— replay window closed"
-                )
+            logger.info(
+                f"[ARC] Loaded {len(rows)} used payment hash(es) from DB "
+                f"— replay window closed"
+            )
         except Exception as exc:
             logger.warning(f"[ARC] Could not load payment hashes from DB: {exc}")
 
@@ -94,12 +93,11 @@ class ArcClient:
         Appelé après chaque verify_payment() réussi.
         """
         try:
-            async with aiosqlite.connect(settings.db_path) as db:
-                await db.execute(
-                    "INSERT OR IGNORE INTO used_payment_hashes (tx_hash) VALUES (?)",
-                    (tx_hash,),
-                )
-                await db.commit()
+            await memory.run_query(
+                "INSERT OR IGNORE INTO used_payment_hashes (tx_hash) VALUES (?)",
+                (tx_hash,),
+                fetch="none"
+            )
         except Exception as exc:
             logger.debug(f"[ARC] Could not persist payment hash: {exc}")
 
@@ -169,11 +167,17 @@ class ArcClient:
             if not await self._await_confirmations(tx_hash):
                 return False
 
-            min_units = int(expected_amount_usdc * 1_000_000)
+            # Arc USDC has TWO interfaces with different decimal precision:
+            #   • Native gas token  → 18 decimals  (tx.value, no contract address)
+            #   • ERC-20 interface  →  6 decimals  (0x3600000000000000000000000000000000000000)
+            # Source: https://docs.arc.network/arc/references/contract-addresses
             tx_to = (tx.get("to") or "").lower()
             expected_to = to_address.lower()
 
             if self._usdc_token:
+                # ERC-20 path — the optional USDC contract uses 6 decimals
+                # (same as standard ERC-20 USDC on other chains)
+                min_units = int(expected_amount_usdc * 10**6)
                 if tx_to != self._usdc_token.lower():
                     return False
                 decoded = self._decode_erc20_transfer_input(tx.get("input", ""))
@@ -181,6 +185,8 @@ class ArcClient:
                     return False
                 valid = decoded[0].lower() == expected_to and decoded[1] >= min_units
             else:
+                # Native path — Arc native USDC uses 18 decimals (arc_usdc_decimals=18)
+                min_units = int(expected_amount_usdc * 10**settings.arc_usdc_decimals)
                 valid = tx_to == expected_to and int(tx.get("value", 0)) >= min_units
 
             if valid:
@@ -233,6 +239,11 @@ class ArcClient:
                 tx_hash = self._w3.to_hex(sent_hash)
             if not await self._await_confirmations(tx_hash):
                 logger.warning(f"[ARC] Decision log tx unconfirmed: {tx_hash}")
+            else:
+                logger.success(
+                    f"[ARC] ✅ Decision logged onchain — {decision} | "
+                    f"{settings.arc_explorer_url}/tx/{tx_hash}"
+                )
             return tx_hash
         except Exception as e:
             logger.error(f"[ARC] Onchain log failed: {e}")

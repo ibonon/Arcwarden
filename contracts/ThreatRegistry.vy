@@ -33,6 +33,7 @@ paused: public(bool)
 
 total_attacks:          public(uint256)
 total_usdc_protected6:  public(uint256)   # cumulative in 6-decimal USDC
+guaranty_fund6:         public(uint256)   # bonded USDC for insurance
 
 attacks:              public(HashMap[uint256, AttackRecord])
 agent_blocks:         public(HashMap[address, uint256])     # wallet → block count
@@ -57,6 +58,14 @@ event RegistryPaused:
 
 event RegistryUnpaused:
     caller: indexed(address)
+
+event FundDeposited:
+    amount6: uint256
+    new_total6: uint256
+
+event FundWithdrawn:
+    amount6: uint256
+    new_total6: uint256
 
 # ── Constructor ────────────────────────────────────────────────────────────────
 @deploy
@@ -186,12 +195,37 @@ def getAttack(idx: uint256) -> AttackRecord:
 
 @view
 @external
-def getStats() -> (uint256, uint256):
+def getStats() -> (uint256, uint256, uint256):
     """
-    @notice Returns (total_attacks, total_usdc_protected6).
-    @dev    total_usdc_protected6 is in micro-USDC (divide by 1_000_000 for USDC).
+    @notice Returns (total_attacks, total_usdc_protected6, guaranty_fund6).
+    @dev    Amounts are in micro-USDC (divide by 1_000_000 for USDC).
     """
-    return self.total_attacks, self.total_usdc_protected6
+    return self.total_attacks, self.total_usdc_protected6, self.guaranty_fund6
+
+
+@external
+@payable
+def depositGuaranty():
+    """
+    @notice Deposit native USDC into the guaranty fund.
+            Proves the Oracle has 'skin in the game'.
+    """
+    self._require_owner()
+    self.guaranty_fund6 += msg.value
+    log FundDeposited(amount6=msg.value, new_total6=self.guaranty_fund6)
+
+
+@external
+@nonreentrant
+def withdrawGuaranty(amount6: uint256):
+    """
+    @notice Withdraw USDC from the guaranty fund. Only owner.
+    """
+    self._require_owner()
+    assert self.guaranty_fund6 >= amount6, "ThreatRegistry: insufficient fund"
+    self.guaranty_fund6 -= amount6
+    send(self.owner, amount6)
+    log FundWithdrawn(amount6=amount6, new_total6=self.guaranty_fund6)
 
 
 @view

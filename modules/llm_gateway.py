@@ -26,6 +26,7 @@ class OpenShellGateway:
 
     def __init__(self):
         self._client: Optional[anthropic.AsyncAnthropic] = None
+        self._credits_exhausted = False
         self._setup_client()
 
     def _setup_client(self):
@@ -33,7 +34,13 @@ class OpenShellGateway:
             self._client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
 
     def is_available(self) -> bool:
-        return self._client is not None
+        return self._client is not None and not self._credits_exhausted
+
+    def mark_credits_exhausted(self):
+        """Mark that the API key has no credits left."""
+        if not self._credits_exhausted:
+            self._credits_exhausted = True
+            logger.error("[OPENSHELL] 🚨 ANTHROPIC CREDITS EXHAUSTED — LLM features (Escalation, Self-Critique) are now disabled.")
 
     def _sanitize_input(self, payload: dict | str) -> str:
         """
@@ -127,6 +134,11 @@ class OpenShellGateway:
             logger.warning(f"[OPENSHELL] Validation failed for {context_id}: {ve}")
             return None, "guardrail_validation_failed"
         except Exception as e:
+            err_msg = str(e).lower()
+            if "credit balance" in err_msg or "billing" in err_msg or "insufficient funds" in err_msg:
+                self.mark_credits_exhausted()
+                return None, "credits_exhausted"
+            
             logger.error(f"[OPENSHELL] Unexpected error during model call {context_id}: {e}")
             return None, "unexpected_error"
 
