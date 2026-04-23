@@ -96,6 +96,8 @@ The detection brain. It uses a hybrid risk engine:
 ### 2. The ThreatRegistry Smart Contract (Vyper 0.4.3)
 We have coded an immutable registry in Vyper 0.4.3 deployed on Arc L1. This contract serves as the source of truth for the entire ecosystem:
 - **Contract Address**: [`0x9566aDB7719008d4571CFd9E21f8DDb4d3024D93`](https://testnet.arcscan.app/address/0x9566aDB7719008d4571CFd9E21f8DDb4d3024D93)
+- **Verified Deployer (Circle DCW)**: [`0x2AB9cBBC5bC4b819C48a10F76a7B1B325c5A484f`](https://testnet.arcscan.app/address/0x2AB9cBBC5bC4b819C48a10F76a7B1B325c5A484f)
+- **Proof of Identity**: The contract was deployed and is managed by the author's primary **Circle Developer-Controlled Wallet**. This establishes a direct cryptographic link between the developer's Circle identity and the security registry.
 - **Bonded Security**: Includes a `guaranty_fund` proving the Oracle's solvency (Skin in the game). *New in v3.0: Fund reloaded to $5.00 USDC.*
 - **Immutability**: Every blocked attack is engraved on the blockchain with its pattern, the involved agent, and the protected amount.
 - **Enhanced Stats**: The contract now tracks total attacks, total protected value, and the current guaranty fund balance.
