@@ -305,7 +305,7 @@ class ThreatRegistryClient:
         }
 
         if not self.is_enabled:
-            return {**base, "guaranty_fund": 0.0}
+            return {**base, "guaranty_fund6": 0}
 
         try:
             loop = asyncio.get_running_loop()
@@ -321,7 +321,7 @@ class ThreatRegistryClient:
                 **base,
                 "total_attacks_onchain": total,
                 "total_usdc_protected_usdc": round(usdc6 / 1_000_000, 6),
-                "guaranty_fund": fund6 / 1_000_000,
+                "guaranty_fund6": fund6,
                 "note": (
                     "Immutable onchain threat intelligence — "
                     "every BLOCK decision permanently recorded by ArcWarden."
@@ -329,7 +329,7 @@ class ThreatRegistryClient:
             }
         except Exception as exc:
             logger.error(f"[THREAT_REGISTRY] Failed to fetch stats: {exc}")
-            return {**base, "error": str(exc), "guaranty_fund": 0.0}
+            return {**base, "error": str(exc), "guaranty_fund6": 0}
 
     async def sync_global_threats(self) -> list[dict]:
         """

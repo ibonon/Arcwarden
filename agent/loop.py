@@ -116,17 +116,19 @@ class ArcWardenAgent:
                 if self.cycle % 600 == 0 and self.cycle > 0:
                     await memory.consolidate_patterns()
 
-                if (self.cycle % 1200 == 0 and self.cycle > 0) or self._critique_pending:
+                # Only critique if specifically requested (avoids credit drain)
+                if self._critique_pending:
                     self._critique_pending = False
                     await policy_brain.self_critique()
 
-                if self.cycle % 100 == 0:
+                # Reduced pulse frequency to 100s (1000 cycles) to minimize log noise
+                if self.cycle % 1000 == 0:
                     mode = self.mode
                     bal = treasury.balance
                     profit = treasury.net_profit
                     stats = await memory.get_stats()
                     logger.info(
-                        f"[AGENT] cycle={self.cycle} mode={mode.value} "
+                        f"[AGENT] pulse cycle={self.cycle} mode={mode.value} "
                         f"balance=${bal:.4f} profit=${profit:.4f} decisions={stats['total']}"
                     )
 

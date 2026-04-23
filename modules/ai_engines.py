@@ -92,6 +92,10 @@ class PolicyBrain:
         return allow_th, block_th, "no significant drift detected"
 
     async def self_critique(self):
+        """
+        AI-driven policy adjustment.
+        Only runs if LLM is available and credits are not exhausted.
+        """
         episodes = await memory.get_recent_episodes(300)
         if len(episodes) < 20:
             return

@@ -207,7 +207,9 @@ def deploy(bytecode: str, abi: list, env: dict[str, str]) -> str:
         deployed = w3.eth.contract(
             address=Web3.to_checksum_address(contract_address), abi=abi
         )
-        total, usdc6 = deployed.functions.getStats().call()
+        stats = deployed.functions.getStats().call()
+        total = stats[0]
+        usdc6 = stats[1]
         print(f"  Sanity check: getStats() = ({total}, {usdc6}) [OK]")
     except Exception as exc:
         print(f"  [Warn] getStats() sanity check failed: {exc}")

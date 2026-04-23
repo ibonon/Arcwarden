@@ -96,10 +96,11 @@ const AGENT_ICONS: Record<string, string> = {
 };
 
 const BOOT_LINES = [
-  "ARCWARDEN SECURITY ORACLE v3.0 — INITIALIZING...",
+  "🛡️ ARCWARDEN SECURITY ORACLE v3.0 — INITIALIZING...",
   "Loading MemoClaw threat models and pattern index... OK",
   "Connecting to Arc testnet RPC... CONNECTED",
-  "Bootstrapping agent ecosystem (payer / frank / hacker / dave)... READY",
+  "Bootstrapping agent ecosystem (payer / attacker / learner / monitor)... READY",
+  "On-chain Guaranty Fund verification... $5.00 USDC FOUND ✓",
   "Dashboard online ✓",
 ];
 
@@ -620,6 +621,35 @@ function BootOverlay({ onDone }: { onDone: () => void }) {
       exit={{ opacity: 0 }}
       transition={{ duration: 0.45 }}
     >
+      <motion.div
+        initial={{ opacity: 0, scale: 0.8 }}
+        animate={{ opacity: 1, scale: 1 }}
+        transition={{ duration: 0.8, ease: "easeOut" }}
+        style={{ marginBottom: 40, textAlign: "center" }}
+      >
+        <img
+          src="/IMG.jpg"
+          alt="ArcWarden Logo"
+          style={{
+            width: 180,
+            height: 180,
+            filter: "drop-shadow(0 0 20px rgba(96, 165, 250, 0.4))",
+            marginBottom: 20,
+          }}
+        />
+        <div
+          style={{
+            fontSize: 24,
+            fontWeight: 800,
+            letterSpacing: "0.2em",
+            color: "white",
+            textShadow: "0 0 10px rgba(96, 165, 250, 0.5)",
+          }}
+        >
+          ARCWARDEN
+        </div>
+      </motion.div>
+
       <div
         style={{
           display: "flex",
@@ -627,6 +657,10 @@ function BootOverlay({ onDone }: { onDone: () => void }) {
           gap: 10,
           alignItems: "flex-start",
           minWidth: 400,
+          padding: "20px 40px",
+          background: "rgba(0,0,0,0.3)",
+          borderRadius: 8,
+          border: "1px solid rgba(255,255,255,0.05)",
         }}
       >
         {lines.map((l, i) => (
@@ -791,7 +825,17 @@ export default function Dashboard() {
           {/* ── HEADER ─────────────────────────────────────── */}
           <header className="header">
             <div className="brand">
-              🛡️ ARCWARDEN <span>SECURITY ORACLE V3.0</span>
+              <img
+                src="/IMG.jpg"
+                alt="Logo"
+                style={{
+                  width: 32,
+                  height: 32,
+                  marginRight: 10,
+                  filter: "drop-shadow(0 0 5px rgba(96, 165, 250, 0.4))",
+                }}
+              />
+              ARCWARDEN <span>SECURITY ORACLE V3.0</span>
             </div>
 
             <div className="header-center">
