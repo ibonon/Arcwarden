@@ -16,8 +16,8 @@ It is not a monitoring tool bolted onto the outside of the agentic economy — i
 | What ArcWarden does | How |
 |---|---|
 | **Charges per security evaluation** | x402 protocol · $0.001 USDC per call (≤ $0.01 rule ✅) |
-| **Evaluates every action on 4 layers** | Behavior · Anti-splitting · Service reputation · Contract bytecode |
-| **Decides in < 100 ms** | ALLOW / BLOCK / ESCALATE — numpy Risk Engine |
+| **Evaluates every action on 4 layers** | Behavior · Anti-splitting · Service reputation · Smart contract risk |
+| **Decides in < 5 ms** | ALLOW / BLOCK / ESCALATE — numpy Risk Engine |
 | **Bonded Oracle Model** | On-chain Guaranty Fund for economically backed decisions |
 | **Dynamic Risk Pricing** | Surge pricing for suspicious agents ($0.001 → $0.005) |
 | **Uses a custom Smart Contract** | Vyper 0.4.3 registry for immutable attack logging |
@@ -73,7 +73,7 @@ across the ecosystem. No human is in the loop.
 │  LAYER 1 — BEHAVIOR     │  Amount anomaly · Frequency  │ +0.00–0.50 │
 │  LAYER 2 — ANTI-SPLIT   │  Flow windows 10min · 4 ptn  │ +0.25–0.60 │
 │  LAYER 3 — SERVICE REP  │  Registry NEUTRAL→MALICIOUS  │ -0.25–0.60 │
-│  LAYER 4 — CONTRACT     │  EVM bytecode · 0xF4 · 0xFF  │ -0.15–0.70 │
+│  LAYER 4 — CONTRACT RISK│  EVM bytecode · 0xF4 · 0xFF  │ -0.15–0.70 │
 │                         └──────────────┬──────────────┘             │
 │                                        │ Score R ∈ [0,1]             │
 │                    ┌───────────────────▼────────────────────┐       │
@@ -215,175 +215,67 @@ curl -X POST http://localhost:8000/validate-response \
 
 ---
 
-## 💡 Risk Engine — Formula
+### 5. Multi-Layer Risk Engine (V3 Advanced)
+Our Risk Engine uses a Bayesian-inspired weighted scoring model across 4 distinct security layers. It doesn't just check a balance; it analyzes intent.
 
-```
-R = clip( dot([0.55, 0.30, 0.15], [A, C, H]) , 0.0, 1.0 )
+#### The Core Formula:
+$$R_{final} = 	ext{clip}\left( \sum (W_i \cdot S_i) + \text{Boosts} + \Delta_{Service} + \Delta_{Contract}, 0, 1 \right)$$
 
-Then: R_final = clip( R + flow_delta + service_delta + contract_delta , 0.0, 1.0 )
+Where:
+- **$S_{Action}$ ($W=0.55$)**: Real-time behavior (amount spikes, destination risk).
+- **$S_{Context}$ ($W=0.30$)**: Anti-splitting & Anti-spoofing (detecting micro-transaction fragmentation).
+- **$S_{History}$ ($W=0.15$)**: Long-term trust scores and transaction frequency.
 
-A = Action score   — amount anomaly, destination, blacklist, contract flags
-C = Context score  — frequency, MemoClaw patterns, cumulative flow
-H = History score  — trust score, transaction count
+#### Advanced Anti-Splitting (Anti-Sybil):
+Detects attackers trying to bypass limits by splitting large transfers into hundreds of tiny ones.
+- **Uniformity Check**: Flags transactions with suspiciously low variance in amount.
+- **Global Flow Analysis**: Monitors total volume across multiple destination wallets in real-time.
 
-flow_delta     ∈ [+0.25, +0.60]   Anti-splitting (Layer 2)
-service_delta  ∈ [-0.25, +0.60]   Service Registry (Layer 3)
-contract_delta ∈ [-0.15, +0.70]   Contract Inspector (Layer 4)
-
-R < 0.35   → ALLOW    ✅
-0.35–0.65  → ESCALATE ⚠️  (Claude analysis, paid by ArcWarden)
-R ≥ 0.65   → BLOCK    🚨
-```
-
----
-
-## 💳 Economics — Why Arc Makes This Possible
-
-| Service | Revenue | Cost | Margin |
-|---|---|---|---|
-| ALLOW / BLOCK (75%) | $0.001 | $0.000003 (Arc fee) | **99.7%** |
-| ESCALATE with Claude (25%) | $0.004 | $0.0006 + $0.000003 | **84.9%** |
-
-### Margin Story — Why this fails on every other network
-
-| Network | Avg fee | vs. $0.001 service price |
-|---|---|---|
-| Ethereum mainnet | $0.50–$5.00 | **500–5000× the service price** ❌ |
-| Polygon | $0.01–$0.05 | **10–50× the service price** ❌ |
-| Solana | $0.0003 | Viable but no native USDC gas ⚠️ |
-| **Arc L1** | **~$0.000003 USDC** | **0.3% of service price** ✅ |
-
-Arc's sub-second finality, USDC-as-native-gas, and predictable fees make ArcWarden
-economically viable. The same model on Ethereum would cost more in gas than the entire
-revenue of the service.
+#### Layer 4: Contract Inspection
+Directly analyzes the bytecode/selectors of the destination contract to detect "Drainers" or "Infinite Approval" patterns before they execute.
 
 ---
 
-## 🤖 Autonomous Agent Ecosystem
+### 6. Demonstration Scenario (Video Flow)
+This is the walkthrough shown in our presentation video:
 
-5 agents with **real Circle Developer-Controlled Wallets** on Arc testnet:
-
-| Agent | Wallet | Behavior | Target decision |
-|---|---|---|---|
-| **PayerAgent** | Funded ✅ | Normal transfers, occasional anomaly | ALLOW / ESCALATE |
-| **AttackerAgent** | Funded ✅ | 3 attack strategies (brute, subtle, drain-slow) | BLOCK |
-| **LearnerAgent** | Funded ✅ | Gradual trust collapse over 3 phases | ALLOW → BLOCK |
-| **GrayZoneAgent** | Funded ✅ | Always in ambiguous zone (4–9× average) | ESCALATE |
-| **MonitorAgent** | Funded ✅ | Passive observer, publishes ROI metrics | — |
-
----
-
-## 🔑 Environment Variables
-
-| Variable | Default | Description |
-|---|---|---|
-| `CIRCLE_API_KEY` | `demo_key` | Circle Developer Console API key |
-| `ARCWARDEN_WALLET_ID` | `demo_wallet_id` | Circle DCW wallet ID |
-| `ARCWARDEN_WALLET_ADDRESS` | (demo) | Arc testnet wallet address |
-| `ARC_RPC_URL` | `https://rpc.testnet.arc.network` | Arc L1 EVM endpoint |
-| `ARC_CHAIN_ID` | `5042002` | Arc testnet chain ID |
-| `ARC_USDC_DECIMALS` | `18` | Native USDC decimals on Arc |
-| `ARC_EXPLORER_URL` | `https://testnet.arcscan.app` | Block explorer |
-| `ANTHROPIC_API_KEY` | `demo_key` | Claude API key for escalation |
-| `DEMO_MODE` | `true` | Run without real blockchain/Circle |
-| `INITIAL_BALANCE_USDC` | `0.60` | Starting treasury balance |
-
-> **Demo Mode** (`DEMO_MODE=true`): All Circle transactions and Arc blockchain writes are
-> simulated. The full pipeline runs without any real API keys.
-> Set `DEMO_MODE=false` with real credentials to enable confirmed onchain proof.
+1.  **Boot Sequence**: The system initializes with a high-tech terminal sequence, verifying the **ThreatRegistry** connection and the **$5.00 USDC Guaranty Fund** on Arc L1.
+2.  **Dashboard Overview**: A real-time view of the "Economic OS".
+    - **Net Profit**: Showing ArcWarden's ability to self-fund and monetize its security services.
+    - **Guaranty Fund**: Visual proof of the "Bonded Oracle" model.
+3.  **Live Agent Loop**:
+    - Deployment of 5 autonomous agents (Circle DCW).
+    - Real-time evaluation of transactions ($0.001 fee via x402).
+4.  **On-Chain Proof**:
+    - Clicking on an attack hash to open **ArcScan**.
+    - Verifying the **Identity Link**: The contract is deployed by the author's Circle DCW (`0x2AB9...`), linking web3 reputation to Circle's infrastructure.
+5.  **Economics Section**: Why Arc? Demonstrating the profitability of sub-cent transactions thanks to Arc's near-zero gas fees.
 
 ---
 
-## 📁 Project Structure
-
-```
-arcwarden/
-├── main.py                        # FastAPI lifespan · Collective Intelligence sync
-├── config.py                      # Pydantic Settings · all env vars
-├── agent/loop.py                  # Autonomous 100ms agent loop · mode management
-├── modules/
-│   ├── gateway.py                 # x402 middleware · onchain trigger · endpoints
-│   ├── security_engine.py         # Risk Engine 4 layers · Decision Engine
-│   ├── contract_inspector.py      # EVM bytecode analysis · Layer 4
-│   ├── ai_engines.py              # PolicyBrain adaptive thresholds · CrewAI · LangGraph
-│   ├── llm_gateway.py             # OpenShell: credit detection · fallback logic
-│   ├── response_validator.py      # 5-layer post-service response validation
-│   ├── treasury.py                # Circle DCW · P&L · mode switching · DB recovery
-│   ├── memory.py                  # MemoClaw · Pattern learning · Centralized SQLite
-│   └── service_registry.py        # Service reputation · collective learning
-├── clients/
-│   ├── integrations.py            # Arc EVM (web3.py) · Circle REST API
-│   └── threat_registry.py         # NEW: Onchain recording & Collective Sync
-├── contracts/
-│   └── ThreatRegistry.vy          # NEW: Vyper 0.4.3 immutable attack registry
-├── ecosystem/
-│   ├── agents.py                  # 5 autonomous agents (Payer/Attacker/Learner/Gray/Monitor)
-│   ├── orchestrator.py            # asyncio.gather · SIGINT handler
-│   ├── wallet_factory.py          # Circle DCW initialization
-│   └── address_pool.py            # Shared address pool cross-agents
-├── demo-ui/
-│   └── app/page.tsx               # Next.js Command Center dashboard · SSE Feed
-├── scripts/
-│   ├── deploy_contract.py         # NEW: Automated contract deployment & ABI generation
-│   ├── start_demo.ps1             # One-click startup (Windows)
-│   ├── check_beast_ready.py       # Pre-submission compliance checker
-│   └── security_probe_harness.py  # Automated security probes
-└── db/schema.sql                  # 11-table SQLite schema (WAL mode enabled)
-```
-
+### 7. Bonded Oracle Architecture (Open Oracle)
+ArcWarden operates as a **Bonded Oracle**.
+- **Skin in the Game**: The Oracle must deposit USDC into the Guaranty Fund to be active.
+- **Slashing Risk**: If the Oracle provides false data or fails to block a known threat, its fund can be slashed.
+- **Identity Link**: By using Circle DCW to manage the contract, we bridge the gap between anonymous agents and accountable security providers.
 
 ---
 
-## 🎬 Demo Scenario — 6 Minutes
-
-| Phase | Duration | What to show |
-|---|---|---|
-| **1. Startup** | 30s | 5 agents live · Service Registry bootstrapped · balance $0.60 |
-| **2. Normal flow** | 60s | PayerAgent → ALLOW · GrayZone → ESCALATE with Claude analysis |
-| **3. Anti-splitting** | 60s | AttackerAgent sends 9× $0.48 → BLOCK at tx #9 ("cumulative $4.32 = 86× avg") |
-| **4. Fraudulent service** | 60s | 2 agents pay suspicious service → Service Registry: NEUTRAL → SUSPICIOUS → next agent BLOCKED |
-| **5. MemoClaw learning** | 45s | LearnerAgent copies attack → detected in 8ms (was 47ms first time) |
-| **6. Degraded mode** | 30s | Drain treasury → EMERGENCY mode · decisions without Claude · recharge → NORMAL |
-| **7. Final P&L** | 30s | Revenue +$0.093 · Expenses -$0.004 · Profit +$0.089 · 389 onchain proofs |
-
-**Verifiable onchain:** 
-- Oracle Signer: [`0x2AB9cBBC5bC4b819C48a10F76a7B1B325c5A484f`](https://testnet.arcscan.app/address/0x2AB9cBBC5bC4b819C48a10F76a7B1B325c5A484f)
-- ThreatRegistry Contract: [`0x6834D54AC32143732a500861e195F0531f691852`](https://testnet.arcscan.app/address/0x6834D54AC32143732a500861e195F0531f691852)
+### 8. Monetization: The x402 Engine
+ArcWarden is a pioneer in **API Monetization for Agents**.
+- Each security check costs **$0.001 USDC**.
+- Settlement happens instantly on Arc L1.
+- This creates a sustainable loop: ArcWarden earns enough to pay for its own AI brain (Claude) and its own on-chain presence.
 
 ---
 
-## 📝 Circle Product Feedback
-
-**Products used:** Arc Testnet · Circle Developer-Controlled Wallets (×6) · USDC · x402 · Circle Developer Console
-
-**Why 6 wallets:**
-ArcWarden v3.0 is an agent ecosystem where each agent has its own economic identity.
-Developer-Controlled Wallets make it possible to programmatically manage 6 independent
-wallets — ArcWarden receives, agents pay, USDC flows. This is the technical foundation
-of the closed loop.
-
-**Why Arc:**
-Sub-second finality is non-negotiable for 4 simultaneous operations: (1) payment verification
-before processing, (2) decision logging after processing, (3) Service Registry interactions,
-(4) Contract Inspector `eth.get_code()` calls. On Ethereum, 4 RPC calls at 15s finality = 60s
-per decision. On Arc < 4 seconds total.
-
-**Key finding:** USDC as native gas (18 decimals, `isNative=True` confirmed by Circle API)
-simplifies multi-wallet accounting significantly — no conversion, no wrapping.
-
-**Feedback:**
-- A native `waitForTransaction()` SDK helper would eliminate custom polling code.
-- Agent-to-agent payment examples with multiple simultaneous wallets would accelerate development.
-- A batch endpoint for checking multiple wallet balances in one call would reduce Treasury Manager latency.
-- The Circle Faucet URL (`faucet.circle.com`) should include the Arc testnet explicitly in its network selector — it currently requires trial and error.
-
----
-
-## 🛠️ Stack
-
-FastAPI · Uvicorn · Pydantic v2 · asyncio · numpy · aiosqlite · SQLite ·
-web3.py · httpx · Circle DCW API · x402 · Anthropic Claude · CrewAI · LangGraph ·
-Next.js · Framer Motion · Recharts · Loguru · Faker
+### 9. Technology Stack
+- **Network**: [Arc L1 (Circle)](https://testnet.arcscan.app)
+- **Payments**: Circle Programmable Wallets (DCW) & x402 Protocol
+- **Intelligence**: MemoClaw (Vector Index) + CrewAI (Decision Brain)
+- **Contracts**: Vyper 0.4.3 (ThreatRegistry)
+- **Frontend**: Next.js 14 (Cyber-UI)
+- **Backend**: FastAPI / Python 3.14
 
 ---
 

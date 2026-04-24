@@ -17,7 +17,13 @@ from loguru import logger
 
 from agent.loop import AgentMode
 from clients.integrations import arc_client
-from clients.threat_registry import LAYER_BEHAVIOR, LAYER_CONTRACT, LAYER_SERVICE, LAYER_SPLITTING, threat_registry
+from clients.threat_registry import (
+    LAYER_BEHAVIOR,
+    LAYER_CONTRACT,
+    LAYER_SERVICE,
+    LAYER_SPLITTING,
+    threat_registry,
+)
 from config import settings
 from ecosystem.orchestrator import ecosystem_orchestrator
 from modules.ai_engines import escalation_engine, policy_brain
@@ -315,7 +321,7 @@ def register_routes(app: FastAPI):
             risk_surge = 5.0  # 5x price for untrusted agents
         elif agent_profile and agent_profile.get("trust_score", 1.0) < 0.6:
             risk_surge = 2.0
-            
+
         final_price = base_price * risk_surge
         await treasury.record_revenue(final_price, f"eval_fee_surge_{risk_surge}x")
 
@@ -421,7 +427,13 @@ def register_routes(app: FastAPI):
             # Determine which security layer triggered the block
             _triggered = risk.rules_triggered
             _layer = LAYER_BEHAVIOR  # default: behavioural anomaly
-            if any("splitting" in r or "cumulative_flow" in r or "multi_dest" in r or "uniform_micro" in r for r in _triggered):
+            if any(
+                "splitting" in r
+                or "cumulative_flow" in r
+                or "multi_dest" in r
+                or "uniform_micro" in r
+                for r in _triggered
+            ):
                 _layer = LAYER_SPLITTING
             elif any("service" in r.lower() for r in _triggered):
                 _layer = LAYER_SERVICE
@@ -429,8 +441,12 @@ def register_routes(app: FastAPI):
                 _layer = LAYER_CONTRACT
 
             # Agent wallet: use arcwarden_wallet_address as a fallback (agent_id is a string ID)
-            _agent_wallet = action.context.get("agent_wallet") or settings.arcwarden_wallet_address
-            logger.info(f"[GATEWAY] 🛡️ Triggering onchain recording for blocked attack (layer={_layer})")
+            _agent_wallet = (
+                action.context.get("agent_wallet") or settings.arcwarden_wallet_address
+            )
+            logger.info(
+                f"[GATEWAY] 🛡️ Triggering onchain recording for blocked attack (layer={_layer})"
+            )
             asyncio.create_task(
                 threat_registry.record_attack(
                     agent_id=action.agent_id,
