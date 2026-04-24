@@ -94,14 +94,96 @@ The detection brain. It uses a hybrid risk engine:
 - **AI Analysis (Optional)**: If an `ANTHROPIC_API_KEY` is provided, ArcWarden can escalate ambiguous cases to Claude 3.5 Sonnet for deep contextual analysis.
 
 ### 2. The ThreatRegistry Smart Contract (Vyper 0.4.3)
-We have coded an immutable registry in Vyper 0.4.3 deployed on Arc L1. This contract serves as the source of truth for the entire ecosystem:
-- **Contract Address**: [`0x9566aDB7719008d4571CFd9E21f8DDb4d3024D93`](https://testnet.arcscan.app/address/0x9566aDB7719008d4571CFd9E21f8DDb4d3024D93)
-- **Verified Deployer (Circle DCW)**: [`0x2AB9cBBC5bC4b819C48a10F76a7B1B325c5A484f`](https://testnet.arcscan.app/address/0x2AB9cBBC5bC4b819C48a10F76a7B1B325c5A484f)
-- **Proof of Identity**: The contract was deployed and is managed by the author's primary **Circle Developer-Controlled Wallet**. This establishes a direct cryptographic link between the developer's Circle identity and the security registry.
-- **Bonded Security**: Includes a `guaranty_fund` proving the Oracle's solvency (Skin in the game). *New in v3.0: Fund reloaded to $5.00 USDC.*
-- **Immutability**: Every blocked attack is engraved on the blockchain with its pattern, the involved agent, and the protected amount.
-- **Enhanced Stats**: The contract now tracks total attacks, total protected value, and the current guaranty fund balance.
-- **Collective Intelligence**: Allows any Oracle to sync with threats detected by its peers in a decentralized manner.
+
+An immutable onchain registry deployed on Arc L1. Every BLOCK decision is permanently
+recorded here — pattern hash, agent address, amount attempted, risk score, and the
+security layer that triggered. Anyone can verify any blocked attack independently.
+
+---
+
+#### ⚠️ Smart Contract Migration — April 24, 2026
+
+**Why the contract was redeployed:**
+
+The original ThreatRegistry (`v1`) was deployed during the early development phase
+with a slightly different Vyper source. When the codebase was later upgraded to add
+the `guaranty_fund` solvency mechanism and align the ABI with the Python client, the
+compiled `recordAttack` function selector changed:
+
+| Version | `recordAttack` first param | EVM selector | Status |
+|---|---|---|---|
+| **v1 (original)** | `String[64]` (agent name) | `66b78804` | ❌ Deprecated |
+| **v2 (current)** | `address` (agent wallet) | `cd21c5bc` | ✅ Active |
+
+Because EVM function selectors are computed from the parameter types
+(`keccak256("recordAttack(address,bytes32,...)")[:4]`), changing `String[64]` to
+`address` produces a completely different 4-byte selector. The Python client was
+calling selector `cd21c5bc` but the deployed contract only knew `66b78804` — every
+`recordAttack()` call was silently rejected by the EVM without reverting.
+
+This was discovered by scanning the deployed bytecode for the expected selector and
+confirming its absence. The fix was to recompile with Vyper 0.4.3 and redeploy.
+
+---
+
+#### 📜 Contract v1 — Original (Deprecated)
+
+> **748 attacks** recorded during the development and testing phase.
+> This contract is preserved for historical reference and audit trail.
+
+| Field | Value |
+|---|---|
+| **Address** | [`0x9566aDB7719008d4571CFd9E21f8DDb4d3024D93`](https://testnet.arcscan.app/address/0x9566aDB7719008d4571CFd9E21f8DDb4d3024D93) |
+| **Deployer** | [`0x2AB9cBBC5bC4b819C48a10F76a7B1B325c5A484f`](https://testnet.arcscan.app/address/0x2AB9cBBC5bC4b819C48a10F76a7B1B325c5A484f) |
+| **Network** | Arc Testnet · chain_id=5042002 |
+| **Attacks recorded** | 748 |
+| **USDC protected** | $1,682.92 |
+| **Status** | ❌ Deprecated — ABI mismatch with current Python client |
+| **Reason deprecated** | `recordAttack` selector mismatch (String vs address param) |
+
+---
+
+#### 🟢 Contract v2 — Current (Active)
+
+> **This is the active contract.** All new BLOCK decisions are recorded here in
+> real time, fired as background `asyncio` tasks from the decision pipeline.
+
+| Field | Value |
+|---|---|
+| **Address** | [`0x17430A67e11535466cC5f17e736D5e4643B86ba1`](https://testnet.arcscan.app/address/0x17430A67e11535466cC5f17e736D5e4643B86ba1) |
+| **Deployer** | [`0x2AB9cBBC5bC4b819C48a10F76a7B1B325c5A484f`](https://testnet.arcscan.app/address/0x2AB9cBBC5bC4b819C48a10F76a7B1B325c5A484f) |
+| **Network** | Arc Testnet · chain_id=5042002 |
+| **Compiler** | Vyper 0.4.3+commit.bff19ea2 |
+| **Deployment TX** | [`0x382aa10e...`](https://testnet.arcscan.app/tx/0x382aa10eff73c4112e16906d405c5d4df62a25af32dba1cefc312d3c55984382) |
+| **Verified selector** | `recordAttack(address,bytes32,uint256,uint256,uint8)` = `cd21c5bc` ✅ |
+| **Status** | ✅ Active — receiving live attack data |
+
+**Security properties:**
+- **Owner-only writes** — only the ArcWarden oracle signer can call `recordAttack()`
+- **`@nonreentrant` guard** — prevents reentrancy on all state-changing functions
+- **Anti-replay** — same pattern hash rate-limited to 1 record per 2 seconds
+- **Emergency circuit breaker** — `pause()` / `unpause()` for incident response
+- **Ownership transfer** — `transferOwnership()` with zero-address guard for key rotation
+- **Immutable by design** — no proxy, no `selfdestruct`, no upgradeability
+- **Guaranty fund** — `depositGuaranty()` / `withdrawGuaranty()` for solvency proof
+- **Full event audit trail** — `AttackBlocked`, `OwnershipTransferred`, `RegistryPaused`
+
+**Key functions (public ABI):**
+
+```
+recordAttack(agent, pattern, amount_usdc6, risk_milli, layer)  → write, owner-only
+getStats()                → (total_attacks, total_usdc_protected6, guaranty_fund6)
+getAttack(idx)            → AttackRecord struct
+isKnownAttacker(address)  → bool  (true if 3+ confirmed blocks)
+isPatternKnown(bytes32)   → bool  (true if pattern seen before)
+transferOwnership(address) → write, owner-only
+pause() / unpause()       → write, owner-only (circuit breaker)
+```
+
+**Verify on ArcScan:**
+```
+https://testnet.arcscan.app/address/0x17430A67e11535466cC5f17e736D5e4643B86ba1
+```
 
 ### 3. Simulation Agents (The Ecosystem)
 Five autonomous agents (Payer, Attacker, Monitor, Learner, GrayZone) each possess a real Circle DCW wallet. They interact with the Oracle to demonstrate its detection capabilities in real-time.
